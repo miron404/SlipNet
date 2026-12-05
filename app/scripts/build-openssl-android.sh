@@ -4,14 +4,14 @@
 # Usage: ./build-openssl-android.sh
 #
 # Environment variables:
-#   OPENSSL_VERSION - OpenSSL version to build (default: 3.0.15)
 #   OUTPUT_DIR - Output directory (default: ~/android-openssl/android-ssl)
 #   ANDROID_NDK_HOME - Path to Android NDK
 #
 
 set -e
 
-OPENSSL_VERSION="${OPENSSL_VERSION:-3.0.15}"
+OPENSSL_VERSION="3.5.9"
+OPENSSL_SHA256="603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
 OUTPUT_DIR="${OUTPUT_DIR:-$HOME/android-openssl/android-ssl}"
 ANDROID_API=24
 
@@ -35,13 +35,16 @@ echo "Output directory: $OUTPUT_DIR"
 
 # Create working directory
 WORK_DIR=$(mktemp -d)
+trap 'rm -rf -- "$WORK_DIR"' EXIT
 cd "$WORK_DIR"
 
 echo "Working directory: $WORK_DIR"
 
 # Download OpenSSL
 echo "Downloading OpenSSL ${OPENSSL_VERSION}..."
-curl -LO "https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz"
+curl -fLS --retry 3 -o "openssl-${OPENSSL_VERSION}.tar.gz" \
+    "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
+printf '%s  %s\n' "$OPENSSL_SHA256" "openssl-${OPENSSL_VERSION}.tar.gz" | shasum -a 256 -c -
 tar xzf "openssl-${OPENSSL_VERSION}.tar.gz"
 cd "openssl-${OPENSSL_VERSION}"
 
@@ -111,7 +114,6 @@ build_openssl "x86" "android-x86" "x86"
 
 # Cleanup
 cd /
-rm -rf "$WORK_DIR"
 
 echo ""
 echo "=========================================="

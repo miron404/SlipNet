@@ -218,10 +218,7 @@ fun MainScreen(
     var exportLockEnabled by remember { mutableStateOf(false) }
     var exportLockPassword by remember { mutableStateOf("") }
     var exportLockMode by remember { mutableStateOf("export") } // "export" or "qr"
-    var exportLockExpiry by remember { mutableStateOf(false) }
-    var exportLockExpiryDays by remember { mutableStateOf("30") }
     var exportLockAllowSharing by remember { mutableStateOf(false) }
-    var exportLockDeviceId by remember { mutableStateOf("") }
     var exportLockPasswordVisible by remember { mutableStateOf(false) }
     var exportHideResolvers by remember { mutableStateOf(false) }
 
@@ -1044,10 +1041,6 @@ fun MainScreen(
                         onClick = { showShareDialog = false; shareGithubLink(context) },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("GitHub Link") }
-                    TextButton(
-                        onClick = { showShareDialog = false; shareTelegramLink(context) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Telegram Channel") }
                 }
             },
             confirmButton = {}
@@ -1366,31 +1359,6 @@ fun MainScreen(
                                 )
                             }
 
-                            // Expiration toggle + days
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Set expiration",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Switch(
-                                    checked = exportLockExpiry,
-                                    onCheckedChange = { exportLockExpiry = it }
-                                )
-                            }
-                            if (exportLockExpiry) {
-                                OutlinedTextField(
-                                    value = exportLockExpiryDays,
-                                    onValueChange = { exportLockExpiryDays = it.filter { c -> c.isDigit() } },
-                                    label = { Text("Expires in (days)") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-
                             // Allow re-sharing
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1407,20 +1375,6 @@ fun MainScreen(
                                 )
                             }
 
-                            // Target device ID
-                            OutlinedTextField(
-                                value = exportLockDeviceId,
-                                onValueChange = { exportLockDeviceId = it },
-                                label = { Text("Target Device ID (optional)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text(
-                                text = "Device ID can be found in Settings on the target device",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 4.dp, top = 4.dp)
-                            )
                         }
                     }
                 },
@@ -1429,14 +1383,10 @@ fun MainScreen(
                         onClick = {
                             val p = exportLockProfile ?: return@TextButton
                             if (exportLockEnabled) {
-                                val expiryMs = if (exportLockExpiry) {
-                                    val days = exportLockExpiryDays.toLongOrNull() ?: 30
-                                    System.currentTimeMillis() + days * 24 * 60 * 60 * 1000L
-                                } else 0L
                                 if (exportLockMode == "qr") {
-                                    viewModel.showQrCodeLocked(p, exportLockPassword, expiryMs, exportLockAllowSharing, exportLockDeviceId, exportHideResolvers)
+                                    viewModel.showQrCodeLocked(p, exportLockPassword, exportLockAllowSharing, exportHideResolvers)
                                 } else {
-                                    viewModel.exportProfileLocked(p, exportLockPassword, expiryMs, exportLockAllowSharing, exportLockDeviceId, exportHideResolvers)
+                                    viewModel.exportProfileLocked(p, exportLockPassword, exportLockAllowSharing, exportHideResolvers)
                                 }
                             } else {
                                 if (exportLockMode == "qr") {
@@ -1465,10 +1415,7 @@ fun MainScreen(
         var profilePw by remember { mutableStateOf("") }
         var profilePwVisible by remember { mutableStateOf(false) }
         var hideRes by remember { mutableStateOf(false) }
-        var expiry by remember { mutableStateOf(false) }
-        var expiryDays by remember { mutableStateOf("30") }
         var allowSharing by remember { mutableStateOf(false) }
-        var deviceId by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showExportAllEncryptedDialog = false },
             title = { Text("Encrypted Export") },
@@ -1539,54 +1486,18 @@ fun MainScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(text = "Set expiration", style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = expiry, onCheckedChange = { expiry = it })
-                    }
-                    if (expiry) {
-                        OutlinedTextField(
-                            value = expiryDays,
-                            onValueChange = { expiryDays = it.filter { c -> c.isDigit() } },
-                            label = { Text("Expires in (days)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
                         Text(text = "Allow re-sharing", style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = allowSharing, onCheckedChange = { allowSharing = it })
                     }
-                    OutlinedTextField(
-                        value = deviceId,
-                        onValueChange = { deviceId = it },
-                        label = { Text("Target Device ID (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        text = "Device ID can be found in Settings on the target device",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp, top = 4.dp)
-                    )
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val expiryMs = if (expiry) {
-                            val days = expiryDays.toLongOrNull() ?: 30
-                            System.currentTimeMillis() + days * 24 * 60 * 60 * 1000L
-                        } else 0L
                         viewModel.exportAllProfilesEncrypted(
                             bundlePassword = pw,
                             profilePassword = profilePw,
-                            expirationDate = expiryMs,
                             allowSharing = allowSharing,
-                            boundDeviceId = deviceId,
                             hideResolvers = hideRes
                         )
                         showExportAllEncryptedDialog = false
@@ -1744,39 +1655,6 @@ fun MainScreen(
         )
     }
 
-    // Update available dialog
-    uiState.availableUpdate?.let { update ->
-        val context = LocalContext.current
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissUpdate() },
-            title = { Text("Update Available") },
-            text = {
-                Text("Version ${update.versionName} is available. You are on ${BuildConfig.VERSION_NAME}.")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.dismissUpdate()
-                    val intent = android.content.Intent(
-                        android.content.Intent.ACTION_VIEW,
-                        android.net.Uri.parse(update.downloadUrl)
-                    )
-                    context.startActivity(intent)
-                }) {
-                    Text("Download")
-                }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { viewModel.skipUpdate() }) {
-                        Text("Skip")
-                    }
-                    TextButton(onClick = { viewModel.dismissUpdate() }) {
-                        Text("Later")
-                    }
-                }
-            }
-        )
-    }
 }
 
 // ── ChainListItem ───────────────────────────────────────────────────────
@@ -2321,16 +2199,7 @@ private fun shareGithubLink(context: Context) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_SUBJECT, "SlipNet VPN")
-        putExtra(Intent.EXTRA_TEXT, "Download SlipNet VPN:\nhttps://github.com/anonvector/SlipNet/releases/latest")
-    }
-    context.startActivity(Intent.createChooser(intent, "Share SlipNet"))
-}
-
-private fun shareTelegramLink(context: Context) {
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, "SlipNet VPN")
-        putExtra(Intent.EXTRA_TEXT, "Join SlipNet VPN on Telegram:\nhttps://t.me/SlipNet_app")
+        putExtra(Intent.EXTRA_TEXT, "Download SlipNet VPN:\nhttps://github.com/miron404/SlipNet/releases/latest")
     }
     context.startActivity(Intent.createChooser(intent, "Share SlipNet"))
 }

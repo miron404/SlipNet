@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
 import app.slipnet.data.local.datastore.PreferencesDataStore
+import app.slipnet.util.AppLog
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +24,7 @@ class SlipNetApp : Application() {
         super.onCreate()
         createNotificationChannels()
         appScope.launch { preferencesDataStore.ensureProxyPortInitialized() }
+        appScope.launch { preferencesDataStore.debugLogging.collect { AppLog.enabled = it } }
     }
 
     private fun createNotificationChannels() {

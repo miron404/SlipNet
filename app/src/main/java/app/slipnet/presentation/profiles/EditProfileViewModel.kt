@@ -149,9 +149,7 @@ data class EditProfileUiState(
     val isLocked: Boolean = false,
     val lockPasswordHash: String = "",
     // Locked profile enhancements
-    val expirationDate: Long = 0,
     val allowSharing: Boolean = false,
-    val boundDeviceId: String = "",
     // NoizDNS stealth mode
     val noizdnsStealth: Boolean = false,
     // When true, DNS query length and (for VayDNS) rate limit are probed at
@@ -411,9 +409,7 @@ class EditProfileViewModel @Inject constructor(
                     isPinned = profile.isPinned,
                     isLocked = profile.isLocked,
                     lockPasswordHash = profile.lockPasswordHash,
-                    expirationDate = profile.expirationDate,
                     allowSharing = profile.allowSharing,
-                    boundDeviceId = profile.boundDeviceId,
                     resolversHidden = profile.resolversHidden,
                     socks5ServerPort = profile.socks5ServerPort.toString(),
                     sshTransport = when {
@@ -1604,9 +1600,7 @@ class EditProfileViewModel @Inject constructor(
                     isPinned = state.isPinned,
                     isLocked = state.isLocked,
                     lockPasswordHash = state.lockPasswordHash,
-                    expirationDate = state.expirationDate,
                     allowSharing = state.allowSharing,
-                    boundDeviceId = state.boundDeviceId,
                     resolversHidden = state.resolversHidden,
                     defaultResolvers = state.defaultResolversList,
                     socks5ServerPort = if (state.isSocks5) (state.socks5ServerPort.toIntOrNull() ?: 1080) else 1080,

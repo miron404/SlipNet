@@ -55,9 +55,7 @@ data class ServerProfile(
     val isLocked: Boolean = false,
     val lockPasswordHash: String = "",
     // Locked profile enhancements (v16)
-    val expirationDate: Long = 0,
     val allowSharing: Boolean = false,
-    val boundDeviceId: String = "",
     // NoizDNS stealth mode: trades speed for DPI resistance (jitter, slow polling, cover traffic)
     val noizdnsStealth: Boolean = false,
     // DNS query payload size cap (KCP MTU). 0 = full capacity (matches DB default).
@@ -175,15 +173,15 @@ data class ServerProfile(
     // Soar: TCP/53 paths — "auto" (TCP for resolvers whose UDP never answers),
     // "on" (TCP alongside UDP), "only" (TCP alone), "off"
     val soarTcpMode: String = "auto"
-) {
-    val isExpired: Boolean get() = expirationDate > 0 && System.currentTimeMillis() > expirationDate
-}
+)
 
 data class DnsResolver(
     val host: String,
     val port: Int = 53,
     val authoritative: Boolean = false
-)
+) {
+    val address: String get() = if (':' in host) "[$host]:$port" else "$host:$port"
+}
 
 enum class CongestionControl(val value: String) {
     BBR("bbr"),

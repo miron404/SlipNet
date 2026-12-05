@@ -91,8 +91,6 @@ data class MainUiState(
      */
     val pingingViaGlobalDns: List<DnsResolver> = emptyList(),
     val sleepTimerRemainingSeconds: Int = 0,
-    // Update checker
-    val availableUpdate: app.slipnet.util.AppUpdate? = null,
     // DNS warning
     val dnsWarning: String? = null,
     // DNS pool scan progress (per-profile pool feature)
@@ -134,7 +132,6 @@ class MainViewModel @Inject constructor(
         observeProxyOnlyMode()
         observeDebugLogging()
         checkFirstLaunch()
-        checkForUpdate()
     }
 
     // ── Connection ──────────────────────────────────────────────────────
@@ -300,40 +297,6 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    // ── Update Checker ──────────────────────────────────────────────────
-
-    private fun checkForUpdate() {
-        viewModelScope.launch {
-            // Throttle: skip if checked recently
-            val lastCheck = preferencesDataStore.lastUpdateCheckTime.first()
-            val now = System.currentTimeMillis()
-            if (now - lastCheck < app.slipnet.util.UpdateChecker.CHECK_INTERVAL_MS) return@launch
-            preferencesDataStore.setLastUpdateCheckTime(now)
-
-            val skipped = preferencesDataStore.skippedUpdateVersion.first()
-            val current = app.slipnet.BuildConfig.VERSION_NAME
-
-            val update = app.slipnet.util.UpdateChecker.check(current) ?: return@launch
-
-            // Don't show if user already skipped this version
-            if (update.versionName == skipped) return@launch
-
-            _uiState.value = _uiState.value.copy(availableUpdate = update)
-        }
-    }
-
-    fun dismissUpdate() {
-        _uiState.value = _uiState.value.copy(availableUpdate = null)
-    }
-
-    fun skipUpdate() {
-        val version = _uiState.value.availableUpdate?.versionName ?: return
-        _uiState.value = _uiState.value.copy(availableUpdate = null)
-        viewModelScope.launch {
-            preferencesDataStore.setSkippedUpdateVersion(version)
-        }
-    }
-
     private fun observeProfiles() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true)
@@ -356,10 +319,6 @@ class MainViewModel @Inject constructor(
         val targetProfile = profile ?: _uiState.value.activeProfile ?: _uiState.value.profiles.firstOrNull()
         if (targetProfile == null) {
             _uiState.value = _uiState.value.copy(error = "No profile available to connect")
-            return
-        }
-        if (targetProfile.isExpired) {
-            _uiState.value = _uiState.value.copy(error = "This profile has expired")
             return
         }
         if (!targetProfile.tunnelType.isAvailable()) {
@@ -556,15 +515,12 @@ class MainViewModel @Inject constructor(
     fun exportProfileLocked(
         profile: ServerProfile,
         password: String,
-        expirationDate: Long = 0,
         allowSharing: Boolean = false,
-        boundDeviceId: String = "",
         hideResolvers: Boolean = false
     ) {
-        val json = configExporter.exportSingleProfileLocked(
-            profile, password, expirationDate, allowSharing, boundDeviceId, hideResolvers
-        )
-        _uiState.value = _uiState.value.copy(exportedJson = json)
+        exportWithConfigKey(profile, asQrCode = false) { key ->
+            configExporter.exportSingleProfileLocked(profile, password, key, allowSharing, hideResolvers)
+        }
     }
 
     fun exportAllProfiles() {
@@ -580,9 +536,7 @@ class MainViewModel @Inject constructor(
     fun exportAllProfilesEncrypted(
         bundlePassword: String,
         profilePassword: String = "",
-        expirationDate: Long = 0,
         allowSharing: Boolean = false,
-        boundDeviceId: String = "",
         hideResolvers: Boolean = false
     ) {
         val profiles = _uiState.value.profiles.filter { !it.isLocked }
@@ -595,9 +549,7 @@ class MainViewModel @Inject constructor(
                 profiles,
                 bundlePassword,
                 profilePassword,
-                expirationDate,
                 allowSharing,
-                boundDeviceId,
                 hideResolvers
             )
             _uiState.value = _uiState.value.copy(exportedJson = encrypted)
@@ -610,27 +562,39 @@ class MainViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(exportedJson = null)
     }
 
+    private var importJob: Job? = null
+
     fun parseImportConfig(json: String, bundlePassword: String? = null) {
-        val result = configImporter.parseAndImport(
-            json, connectionManager.getDeviceId(), bundlePassword
-        )
-        when (result) {
-            is ImportResult.Success -> {
-                _uiState.value = _uiState.value.copy(
-                    importPreview = ImportPreview(result.profiles, result.warnings),
-                    pendingEncryptedImport = null
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                val key = try {
+                    preferencesDataStore.getConfigKey(forImport = true)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                configImporter.parseAndImport(json, bundlePassword, key)
+            }
+            when (result) {
+                is ImportResult.Success -> {
+                    _uiState.value = _uiState.value.copy(
+                        importPreview = ImportPreview(result.profiles, result.warnings),
+                        pendingEncryptedImport = null
+                    )
+                }
+                is ImportResult.Error -> _uiState.value = _uiState.value.copy(
+                    importPreview = null,
+                    error = result.message
                 )
-            }
-            is ImportResult.Error -> {
-                _uiState.value = _uiState.value.copy(error = result.message)
-            }
-            ImportResult.NeedsPassword -> {
-                _uiState.value = _uiState.value.copy(pendingEncryptedImport = json)
+                ImportResult.NeedsPassword -> _uiState.value = _uiState.value.copy(pendingEncryptedImport = json)
             }
         }
     }
 
     fun cancelEncryptedImport() {
+        importJob?.cancel()
         _uiState.value = _uiState.value.copy(pendingEncryptedImport = null)
     }
 
@@ -676,40 +640,48 @@ class MainViewModel @Inject constructor(
     fun showQrCodeLocked(
         profile: ServerProfile,
         password: String,
-        expirationDate: Long = 0,
         allowSharing: Boolean = false,
-        boundDeviceId: String = "",
         hideResolvers: Boolean = false
     ) {
-        val configUri = configExporter.exportSingleProfileLocked(
-            profile, password, expirationDate, allowSharing, boundDeviceId, hideResolvers
-        )
-        _uiState.value = _uiState.value.copy(
-            qrCodeData = QrCodeData(profile.name, configUri)
-        )
-    }
-
-    fun reExportLockedProfile(profile: ServerProfile) {
-        try {
-            val json = configExporter.reExportLockedProfile(profile)
-            _uiState.value = _uiState.value.copy(exportedJson = json)
-        } catch (e: Exception) {
-            _uiState.value = _uiState.value.copy(error = e.message ?: "Re-export failed")
+        exportWithConfigKey(profile, asQrCode = true) { key ->
+            configExporter.exportSingleProfileLocked(profile, password, key, allowSharing, hideResolvers)
         }
     }
 
-    fun showQrCodeLockedReExport(profile: ServerProfile) {
-        try {
-            val configUri = configExporter.reExportLockedProfile(profile)
-            _uiState.value = _uiState.value.copy(
-                qrCodeData = QrCodeData(profile.name, configUri)
-            )
-        } catch (e: Exception) {
-            _uiState.value = _uiState.value.copy(error = e.message ?: "Re-export failed")
+    fun reExportLockedProfile(profile: ServerProfile) = exportWithConfigKey(profile, asQrCode = false) { key ->
+        configExporter.reExportLockedProfile(profile, key)
+    }
+
+    fun showQrCodeLockedReExport(profile: ServerProfile) = exportWithConfigKey(profile, asQrCode = true) { key ->
+        configExporter.reExportLockedProfile(profile, key)
+    }
+
+    private fun exportWithConfigKey(
+        profile: ServerProfile,
+        asQrCode: Boolean,
+        export: (javax.crypto.SecretKey) -> String
+    ) {
+        viewModelScope.launch {
+            try {
+                val key = preferencesDataStore.getConfigKey()
+                if (key == null) {
+                    _uiState.value = _uiState.value.copy(error = "Set a config key in Settings to export encrypted configs")
+                    return@launch
+                }
+                val config = export(key)
+                _uiState.value = if (asQrCode) {
+                    _uiState.value.copy(qrCodeData = QrCodeData(profile.name, config))
+                } else {
+                    _uiState.value.copy(exportedJson = config)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.value = _uiState.value.copy(error = "Could not export encrypted config. Check the config key in Settings")
+            }
         }
     }
 
-    fun getDeviceId(): String = connectionManager.getDeviceId()
 
     // ── Real Ping (full E2E tunnel handshake) ───────────────────────────
 
@@ -726,7 +698,6 @@ class MainViewModel @Inject constructor(
         private val PING_UNSUPPORTED_TYPES = setOf(
             TunnelType.SNOWFLAKE, TunnelType.SOAR, TunnelType.SOAR_SSH
         )
-        private const val E2E_TEST_URL = "http://www.gstatic.com/generate_204"
         /** Per-resolver E2E test timeout. With HTTP verification removed and
          *  the warmup SOCKS5 CONNECT dropped, the only significant cost is
          *  the Noise/QUIC handshake (~2–5s typical). 8s leaves ~3s headroom
@@ -939,9 +910,13 @@ class MainViewModel @Inject constructor(
      * E2E test for DNS-tunneled profiles: starts a real tunnel with the first resolver,
      * performs a handshake and HTTP/SSH verification, then reports total latency.
      */
-    private suspend fun testProfileE2e(profile: ServerProfile): PingResult {
+    private suspend fun testProfileE2e(savedProfile: ServerProfile): PingResult {
         // Honor Global DNS override so the test mirrors what Connect uses.
-        val resolvers = effectiveResolvers(profile)
+        val override = preferencesDataStore.parsedGlobalResolvers()
+        val resolvers = override.ifEmpty { savedProfile.resolvers }
+        val profile = if (override.isEmpty()) savedProfile else savedProfile.copy(
+            dnsTransport = app.slipnet.domain.model.DnsTransport.UDP
+        )
         if (resolvers.isEmpty()) return PingResult.Error("No resolver")
 
         // Try resolvers in order — if the first is geo-blocked / rate-limited
@@ -971,7 +946,7 @@ class MainViewModel @Inject constructor(
                     resolverHost = resolver.host,
                     resolverPort = resolver.port,
                     profile = profile,
-                    testUrl = E2E_TEST_URL,
+                    testUrl = "",
                     timeoutMs = perResolverTimeout,
                     // fullVerification=false: stop after the tunnel warmup
                     // handshake (Noise + KCP + smux + remote Dante SOCKS5
@@ -979,7 +954,7 @@ class MainViewModel @Inject constructor(
                     // That already requires bidirectional data flow through
                     // the entire tunnel stack — strong enough proof of
                     // "reachability" without the false negatives caused by
-                    // fetching gstatic.com over a 12s budget.
+                    // fetching a test URL over a 12s budget.
                     fullVerification = false
                 ) { phase ->
                     val prefix = if (resolvers.size > 1) "[${index + 1}/${resolvers.size}] " else ""

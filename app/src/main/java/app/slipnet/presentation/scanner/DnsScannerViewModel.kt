@@ -91,7 +91,7 @@ data class DnsScannerUiState(
     val transparentProxyDetected: Boolean = false,
     // E2E tunnel test state
     val e2eScannerState: E2eScannerState = E2eScannerState(),
-    val testUrl: String = "http://www.gstatic.com/generate_204",
+    val testUrl: String = "",
     val e2eTimeoutMs: String = "15000",
     val isVpnActive: Boolean = false,
     val profile: ServerProfile? = null,

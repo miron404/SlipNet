@@ -11,6 +11,7 @@ import app.slipnet.domain.model.SshAuthType
 import app.slipnet.domain.model.TunnelType
 import app.slipnet.util.BundleCrypto
 import app.slipnet.util.LockPasswordUtil
+import javax.crypto.SecretKey
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -143,8 +144,8 @@ class ConfigImporter @Inject constructor() {
 
     fun parseAndImport(
         input: String,
-        localDeviceId: String = "",
-        bundlePassword: String? = null
+        bundlePassword: String? = null,
+        configKey: SecretKey? = null
     ): ImportResult {
         val trimmedInput = input.trim()
 
@@ -191,67 +192,55 @@ class ConfigImporter @Inject constructor() {
                 continue
             }
 
-            if (trimmedLine.startsWith(ENCRYPTED_SCHEME, ignoreCase = true)) {
-                val encoded = trimmedLine.substring(ENCRYPTED_SCHEME.length)
-                val encryptedBytes = try {
-                    Base64.decode(encoded, Base64.NO_WRAP)
-                } catch (e: Exception) {
-                    warnings.add("Line ${index + 1}: Failed to decode, skipping")
-                    continue
-                }
-
-                val decoded = try {
-                    LockPasswordUtil.decryptConfig(encryptedBytes)
-                } catch (e: Exception) {
-                    warnings.add("Line ${index + 1}: Failed to decrypt, skipping")
-                    continue
-                }
-
-                val parseResult = parseProfile(decoded, index + 1)
-                when (parseResult) {
-                    is ProfileParseResult.Success -> {
-                        val profile = parseResult.profile
-                        if (profile.boundDeviceId.isNotEmpty() && localDeviceId.isNotEmpty() && profile.boundDeviceId != localDeviceId) {
-                            warnings.add("Line ${index + 1}: Profile is bound to a different device, skipping")
-                        } else {
-                            profiles.add(profile)
-                            val version = decoded.split(FIELD_DELIMITER).firstOrNull()?.toIntOrNull()
-                            if (version != null && version > CURRENT_MAX_VERSION) {
-                                warnings.add("Line ${index + 1}: Exported from a newer app version — some settings may be missing")
-                            }
-                        }
-                    }
-                    is ProfileParseResult.Warning -> warnings.add(parseResult.message)
-                    is ProfileParseResult.Error -> warnings.add(parseResult.message)
-                }
-                continue
-            }
-
-            if (!trimmedLine.startsWith(SCHEME, ignoreCase = true)) {
+            val encrypted = trimmedLine.startsWith(ENCRYPTED_SCHEME, ignoreCase = true)
+            if (!encrypted && !trimmedLine.startsWith(SCHEME, ignoreCase = true)) {
                 warnings.add("Line ${index + 1}: Invalid format, skipping")
                 continue
             }
+            if (encrypted && configKey == null) {
+                warnings.add("Line ${index + 1}: Set a config key and enable Auto-decrypt configs in Settings")
+                continue
+            }
 
-            val encoded = trimmedLine.substring(SCHEME.length)
-            val decoded = try {
-                String(Base64.decode(encoded, Base64.NO_WRAP), Charsets.UTF_8)
-            } catch (e: Exception) {
+            val scheme = if (encrypted) ENCRYPTED_SCHEME else SCHEME
+            val bytes = try {
+                Base64.decode(trimmedLine.substring(scheme.length), Base64.NO_WRAP)
+            } catch (e: IllegalArgumentException) {
                 warnings.add("Line ${index + 1}: Failed to decode, skipping")
                 continue
+            }
+            val decoded = if (encrypted && configKey != null) {
+                try {
+                    LockPasswordUtil.decryptConfig(bytes, configKey)
+                } catch (e: java.security.GeneralSecurityException) {
+                    warnings.add("Line ${index + 1}: Wrong config key or damaged data, skipping")
+                    continue
+                } catch (e: IllegalArgumentException) {
+                    warnings.add("Line ${index + 1}: Invalid encrypted config, skipping")
+                    continue
+                }
+            } else {
+                String(bytes, Charsets.UTF_8)
             }
 
             val parseResult = parseProfile(decoded, index + 1)
             when (parseResult) {
                 is ProfileParseResult.Success -> {
-                    val profile = parseResult.profile
-                    if (profile.boundDeviceId.isNotEmpty() && localDeviceId.isNotEmpty() && profile.boundDeviceId != localDeviceId) {
-                        warnings.add("Line ${index + 1}: Profile is bound to a different device, skipping")
+                    val profile = if (encrypted) {
+                        parseResult.profile.copy(
+                            isLocked = false,
+                            lockPasswordHash = "",
+                            allowSharing = true,
+                            resolversHidden = false,
+                            defaultResolvers = emptyList()
+                        )
                     } else {
-                        profiles.add(profile)
-                        val version = decoded.split(FIELD_DELIMITER).firstOrNull()?.toIntOrNull()
-                        if (version != null && version > CURRENT_MAX_VERSION) {
-                            warnings.add("Line ${index + 1}: Exported from a newer app version — some settings may be missing")
-                        }
+                        parseResult.profile
+                    }
+                    profiles.add(profile)
+                    val version = decoded.substringBefore(FIELD_DELIMITER).toIntOrNull()
+                    if (version != null && version > CURRENT_MAX_VERSION) {
+                        warnings.add("Line ${index + 1}: Exported from a newer app version — some settings may be missing")
                     }
                 }
                 is ProfileParseResult.Warning -> warnings.add(parseResult.message)
@@ -2023,14 +2012,10 @@ class ConfigImporter @Inject constructor() {
         if (baseResult !is ProfileParseResult.Success) return baseResult
 
         // Extract v16 fields (positions 33-35), defaulting if absent
-        val expirationDate = if (fields.size > 33) fields[33].toLongOrNull() ?: 0L else 0L
         val allowSharing = if (fields.size > 34) fields[34] == "1" else false
-        val boundDeviceId = if (fields.size > 35) fields[35] else ""
 
         val profile = baseResult.profile.copy(
-            expirationDate = expirationDate,
-            allowSharing = allowSharing,
-            boundDeviceId = boundDeviceId
+            allowSharing = allowSharing
         )
 
         return ProfileParseResult.Success(profile)

@@ -43,7 +43,6 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
@@ -286,24 +285,6 @@ fun EditProfileScreen(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                        if (uiState.expirationDate > 0) {
-                            val isExpired = System.currentTimeMillis() > uiState.expirationDate
-                            val dateStr = java.text.SimpleDateFormat("MMM dd, yyyy HH:mm", java.util.Locale.getDefault())
-                                .format(java.util.Date(uiState.expirationDate))
-                            LockedInfoRow(
-                                icon = if (isExpired) Icons.Default.Warning else Icons.Default.Schedule,
-                                label = if (isExpired) "Expired" else "Expires",
-                                value = dateStr,
-                                valueColor = if (isExpired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        if (uiState.boundDeviceId.isNotEmpty()) {
-                            LockedInfoRow(
-                                icon = Icons.Default.PhoneAndroid,
-                                label = "Device",
-                                value = "Bound"
-                            )
-                        }
                         val displayUsername = when {
                             uiState.useSsh && uiState.sshUsername.isNotBlank() -> uiState.sshUsername
                             uiState.isNaiveBased && uiState.naiveUsername.isNotBlank() -> uiState.naiveUsername

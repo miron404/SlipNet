@@ -48,16 +48,6 @@ object DnsPoolScanner {
     const val MAX_POOL_SIZE = 1000
 
     /**
-     * Test URL used by the HTTP-verification phase for non-SSH tunnel
-     * variants. Matches the on-screen DNS scanner's default
-     * (`PreferencesDataStore.scannerTestUrl`). `generate_204` returns a 204
-     * with an empty body — zero bytes after headers and no TLS handshake,
-     * so the verification adds minimal overhead on top of the tunnel
-     * handshake. SSH variants ignore this and verify with a banner read.
-     */
-    private const val VERIFICATION_URL = "http://www.gstatic.com/generate_204"
-
-    /**
      * Pool-scan concurrency. Higher than the on-screen scanner's
      * [ResolverScannerRepository.maxE2eConcurrency] (10) because here the user
      * is waiting on a single connect — the throughput win outweighs the
@@ -123,7 +113,7 @@ object DnsPoolScanner {
      *
      * **Phase 2 — full E2E** workers (20 of them) pull survivors from the
      * survivor channel and run `testResolverE2eIsolated(fullVerification=true)`:
-     * Noise/KCP/smux handshake + HTTP `generate_204` (or SSH banner) through
+     * Noise/KCP/smux handshake + HTTP against the configured URL (or an SSH banner) through
      * the tunnel. Each success counts toward the [TOP_N] early-exit target.
      *
      * Both phases run concurrently, so the user usually sees the first ✓ a
@@ -140,6 +130,7 @@ object DnsPoolScanner {
         profile: ServerProfile,
         entries: List<PoolEntry>,
         fullVerification: Boolean = false,
+        testUrl: String,
         onProgress: (probed: Int, alive: Int, verified: Int) -> Unit,
         onJobStart: (kotlinx.coroutines.Job) -> Unit = {},
     ): List<Pair<PoolEntry, Long>> {
@@ -222,7 +213,7 @@ object DnsPoolScanner {
                                     resolverHost = entry.host,
                                     resolverPort = entry.port,
                                     profile = profile,
-                                    testUrl = VERIFICATION_URL,
+                                    testUrl = testUrl,
                                     timeoutMs = perResolverTimeoutMs,
                                     fullVerification = fullVerification,
                                     onPhaseUpdate = {}

@@ -69,70 +69,41 @@ class VpnRepositoryImpl @Inject constructor(
          */
         private const val PREFLIGHT_TIMEOUT_MS = 8000
 
-        /**
-         * Resolve a hostname to a numeric IP. Go on Android cannot resolve
-         * hostnames internally, so we must do it on the JVM side before
-         * passing addresses to the Go bridge.
-         * Returns the original [host] if it's already a numeric IP.
-         *
-         * @param customDnsServer If non-null, use this DNS server IP for resolution
-         *   instead of the system resolver. Useful when the ISP's DNS is filtered.
-         */
         private val PUBLIC_DNS_SERVERS = listOf("8.8.8.8", "1.1.1.1", "9.9.9.9")
 
-        fun resolveHost(host: String, customDnsServer: String? = null): String {
-            if (host.isBlank()) return host
-            // Already numeric IPv4/IPv6 — pass through
-            if (app.slipnet.tunnel.DomainRouter.isIpAddress(host)) return host
+        fun resolveHost(host: String, customResolvers: List<DnsResolver> = emptyList()): String {
+            if (host.isBlank() || app.slipnet.tunnel.DomainRouter.isIpAddress(host)) return host
 
-            // Try custom DNS server first (bypasses ISP DNS filtering)
-            if (!customDnsServer.isNullOrBlank()) {
+            val resolvers = customResolvers.ifEmpty { PUBLIC_DNS_SERVERS.map { DnsResolver(it) } }
+            for (resolver in resolvers) {
                 try {
-                    val resolved = resolveViaUdp(host, customDnsServer)
-                    if (resolved != null) {
-                        Log.i(TAG, "Resolved '$host' → $resolved via custom DNS $customDnsServer")
-                        return resolved
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Custom DNS resolution failed for '$host' via $customDnsServer", e)
+                    resolveViaUdp(host, resolver)?.let { return it }
+                } catch (_: Exception) {
+                    // Try the next configured resolver.
                 }
             }
+            if (customResolvers.isNotEmpty()) return host
 
-            // Try well-known public DNS servers (bypasses censored ISP DNS)
-            for (dns in PUBLIC_DNS_SERVERS) {
-                if (dns == customDnsServer) continue
-                try {
-                    val resolved = resolveViaUdp(host, dns)
-                    if (resolved != null) {
-                        Log.i(TAG, "Resolved '$host' → $resolved via public DNS $dns")
-                        return resolved
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Public DNS resolution failed for '$host' via $dns", e)
-                }
-            }
-
-            // Fall back to system resolver
             return try {
                 java.net.InetAddress.getByName(host).hostAddress ?: host
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to resolve '$host' to IP, passing through", e)
+            } catch (_: Exception) {
                 host
             }
         }
 
         /**
-         * Resolve a hostname by sending a UDP DNS query directly to [dnsServer].
+         * Resolve a hostname by sending a UDP DNS query directly to [resolver].
          * Returns the first A record IP, or null on failure.
          */
-        private fun resolveViaUdp(hostname: String, dnsServer: String, timeoutMs: Int = 5000): String? {
+        private fun resolveViaUdp(hostname: String, resolver: DnsResolver, timeoutMs: Int = 5000): String? {
             val id = (Math.random() * 65535).toInt().toShort()
             val query = buildDnsQuery(id, hostname)
-            val serverAddr = java.net.InetAddress.getByName(dnsServer)
+            val serverAddr = java.net.InetAddress.getByName(resolver.host)
             val socket = java.net.DatagramSocket()
             try {
                 socket.soTimeout = timeoutMs
-                val request = java.net.DatagramPacket(query, query.size, serverAddr, 53)
+                socket.connect(serverAddr, resolver.port)
+                val request = java.net.DatagramPacket(query, query.size)
                 socket.send(request)
                 val responseBuf = ByteArray(512)
                 val response = java.net.DatagramPacket(responseBuf, responseBuf.size)
@@ -280,7 +251,7 @@ class VpnRepositoryImpl @Inject constructor(
 
         // Convert profile (or global override) to resolver config.
         // Deduplicate by host:port to avoid "Duplicate resolver address" from native code.
-        val effectiveResolvers = resolverOverride ?: profile.resolvers
+        val effectiveResolvers = globalResolverOverride(resolverOverride) ?: profile.resolvers
         val resolvers = effectiveResolvers.map { resolver ->
             ResolverConfig(
                 host = resolver.host,
@@ -322,18 +293,19 @@ class VpnRepositoryImpl @Inject constructor(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         connectedProfile = profile
 
-        val poolResult = applyDnsPoolIfEnabled(profile, resolverOverride)
+        val globalOverride = globalResolverOverride(resolverOverride)
+        val poolResult = applyDnsPoolIfEnabled(profile, globalOverride)
         if (poolResult.isFailure) {
             val msg = poolResult.exceptionOrNull()?.message ?: "DNS pool scan failed"
             Log.e(TAG, "Pool scan failed: $msg")
             connectedProfile = null
             return@withContext Result.failure(Exception(msg))
         }
-        val effectiveOverride = poolResult.getOrNull() ?: resolverOverride
+        val effectiveOverride = globalOverride ?: poolResult.getOrNull()
 
         // Format DNS server address based on transport type.
         // Resolve domain names to IPs — Go on Android cannot resolve hostnames.
-        val dnsServer = formatDnsServerAddress(profile, effectiveOverride)
+        val dnsServer = formatDnsServerAddress(profile, effectiveOverride, forcePlainDns = globalOverride != null)
 
         val proxyPort = portOverride ?: preferencesDataStore.proxyListenPort.first()
         val proxyHost = hostOverride ?: preferencesDataStore.proxyListenAddress.first()
@@ -392,17 +364,18 @@ class VpnRepositoryImpl @Inject constructor(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         connectedProfile = profile
 
-        val poolResult = applyDnsPoolIfEnabled(profile, resolverOverride)
+        val globalOverride = globalResolverOverride(resolverOverride)
+        val poolResult = applyDnsPoolIfEnabled(profile, globalOverride)
         if (poolResult.isFailure) {
             val msg = poolResult.exceptionOrNull()?.message ?: "DNS pool scan failed"
             Log.e(TAG, "Pool scan failed: $msg")
             connectedProfile = null
             return@withContext Result.failure(Exception(msg))
         }
-        val effectiveOverride = poolResult.getOrNull() ?: resolverOverride
+        val effectiveOverride = globalOverride ?: poolResult.getOrNull()
 
         // Resolve domain names to IPs — Go on Android cannot resolve hostnames.
-        val dnsServer = formatDnsServerAddress(profile, effectiveOverride)
+        val dnsServer = formatDnsServerAddress(profile, effectiveOverride, forcePlainDns = globalOverride != null)
 
         val proxyPort = portOverride ?: preferencesDataStore.proxyListenPort.first()
         val proxyHost = hostOverride ?: preferencesDataStore.proxyListenAddress.first()
@@ -459,17 +432,18 @@ class VpnRepositoryImpl @Inject constructor(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         connectedProfile = profile
 
-        val poolResult = applyDnsPoolIfEnabled(profile, resolverOverride)
+        val globalOverride = globalResolverOverride(resolverOverride)
+        val poolResult = applyDnsPoolIfEnabled(profile, globalOverride)
         if (poolResult.isFailure) {
             val msg = poolResult.exceptionOrNull()?.message ?: "DNS pool scan failed"
             Log.e(TAG, "Pool scan failed: $msg")
             connectedProfile = null
             return@withContext Result.failure(Exception(msg))
         }
-        val effectiveOverride = poolResult.getOrNull() ?: resolverOverride
+        val effectiveOverride = globalOverride ?: poolResult.getOrNull()
 
         // Resolve domain names to IPs — Go on Android cannot resolve hostnames.
-        val dnsServer = formatDnsServerAddress(profile, effectiveOverride)
+        val dnsServer = formatDnsServerAddress(profile, effectiveOverride, forcePlainDns = globalOverride != null)
 
         val proxyPort = portOverride ?: preferencesDataStore.proxyListenPort.first()
         val proxyHost = hostOverride ?: preferencesDataStore.proxyListenAddress.first()
@@ -540,10 +514,11 @@ class VpnRepositoryImpl @Inject constructor(
         connectedProfile = profile
 
         // Resolve hostnames to IPs — Go on Android cannot resolve hostnames.
-        val resolvers = (resolverOverride ?: profile.resolvers).joinToString(",") {
-            val ip = resolveHost(it.host)
-            if (ip.contains(':')) "[$ip]:${it.port}" else "$ip:${it.port}"
+        val globalOverride = globalResolverOverride(resolverOverride)
+        val resolvers = (globalOverride ?: profile.resolvers).joinToString(",") {
+            it.copy(host = resolveHost(it.host)).address
         }
+        val discovery = globalOverride == null && profile.soarDiscovery
 
         val proxyPort = portOverride ?: preferencesDataStore.proxyListenPort.first()
         val proxyHost = hostOverride ?: preferencesDataStore.proxyListenAddress.first()
@@ -551,7 +526,7 @@ class VpnRepositoryImpl @Inject constructor(
         // Discovery candidates are vetted before Soar's bundled global list. Soar's
         // in-country lists apply only when discovering from its own lists.
         val (discoveryCountry, discoveryCandidates) = when {
-            !profile.soarDiscovery -> profile.soarCountry to emptyList<String>()
+            !discovery -> profile.soarCountry to emptyList<String>()
             profile.soarDiscoveryList == SoarConfig.LIST_APP -> "" to resolverScanner.getDefaultResolversShuffled()
             profile.soarDiscoveryList == SoarConfig.LIST_CUSTOM -> "" to SoarConfig.splitCandidates(profile.soarDiscoveryCustom)
             else -> profile.soarCountry to emptyList<String>()
@@ -563,7 +538,7 @@ class VpnRepositoryImpl @Inject constructor(
             publicKey = profile.dnsttPublicKey,
             listenPort = proxyPort,
             listenHost = proxyHost,
-            discovery = profile.soarDiscovery,
+            discovery = discovery,
             country = discoveryCountry,
             candidates = discoveryCandidates.joinToString(","),
             tcpMode = profile.soarTcpMode,
@@ -585,10 +560,9 @@ class VpnRepositoryImpl @Inject constructor(
         }
     }
 
-    /**
-     * Start the DoH SOCKS5 proxy. Call this AFTER establishing the VPN interface.
-     * DNS queries are encrypted via HTTPS; all other traffic flows directly.
-     */
+    private suspend fun globalResolverOverride(explicit: List<DnsResolver>?): List<DnsResolver>? =
+        explicit ?: preferencesDataStore.parsedGlobalResolvers().takeIf { it.isNotEmpty() }
+
     /**
      * If the global DNS pool is enabled, scan the pool on every connect and
      * persist the top 10 lowest-latency entries into `profile.resolvers` so
@@ -635,6 +609,7 @@ class VpnRepositoryImpl @Inject constructor(
                 profile = profile,
                 entries = poolEntries,
                 fullVerification = fullVerification,
+                testUrl = preferencesDataStore.scannerTestUrl.first(),
                 onProgress = { probed, alive, verified ->
                     _dnsPoolScanState.value = _dnsPoolScanState.value.copy(
                         probed = probed,
@@ -693,11 +668,16 @@ class VpnRepositoryImpl @Inject constructor(
      * a single dead resolver in the list would otherwise stall connection
      * setup while the bridge times out on it.
      */
-    private suspend fun formatDnsServerAddress(profile: ServerProfile, resolverOverride: List<DnsResolver>? = null): String {
+    private suspend fun formatDnsServerAddress(
+        profile: ServerProfile,
+        resolverOverride: List<DnsResolver>?,
+        forcePlainDns: Boolean
+    ): String {
         val resolvers = resolverOverride ?: profile.resolvers
-        return when (profile.dnsTransport) {
+        val transport = if (forcePlainDns) DnsTransport.UDP else profile.dnsTransport
+        return when (transport) {
             DnsTransport.UDP -> {
-                resolvers.joinToString(",") { "${resolveHost(it.host)}:${it.port}" }
+                resolvers.joinToString(",") { it.copy(host = resolveHost(it.host)).address }
                     .ifBlank { "8.8.8.8:53" }
             }
             DnsTransport.DOH -> {
@@ -788,7 +768,8 @@ class VpnRepositoryImpl @Inject constructor(
             listenHost = proxyHost,
             localAuthUsername = localAuthUser,
             localAuthPassword = localAuthPass,
-            upstreamSocksAddr = upstreamSocksAddr
+            upstreamSocksAddr = upstreamSocksAddr,
+            resolvers = preferencesDataStore.parsedGlobalResolvers()
         )
 
         if (result.isSuccess) {

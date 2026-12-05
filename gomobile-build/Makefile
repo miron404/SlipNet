@@ -10,10 +10,11 @@ BUILD_ROOT := /tmp/slipnet-gomobile
 build: build-full build-lite
 
 stage:
+	mkdir -p ../app/libs
 	ln -sfn "$(abspath ..)" $(BUILD_ROOT)
 
 build-full: stage
-	cd $(BUILD_ROOT)/gomobile-build && gomobile bind -trimpath -target android/arm,android/arm64,android/amd64 -androidapi 21 \
+	cd $(BUILD_ROOT)/gomobile-build && GOFLAGS="$(GOFLAGS) -buildvcs=false" gomobile bind -trimpath -target android/arm,android/arm64,android/amd64 -androidapi 21 \
 		-ldflags '-s -w -checklinkname=0 -extldflags -Wl,-z,max-page-size=16384,-z,common-page-size=16384' \
 		-o ../app/libs/golibs-full.aar \
 		noizdns/mobile \
@@ -22,7 +23,7 @@ build-full: stage
 		snowflake-mobile/snowflake
 
 build-lite: stage
-	cd $(BUILD_ROOT)/gomobile-build && gomobile bind -trimpath -target android/arm,android/arm64,android/amd64 -androidapi 21 \
+	cd $(BUILD_ROOT)/gomobile-build && GOFLAGS="$(GOFLAGS) -buildvcs=false" gomobile bind -trimpath -target android/arm,android/arm64,android/amd64 -androidapi 21 \
 		-ldflags '-s -w -checklinkname=0 -extldflags -Wl,-z,max-page-size=16384,-z,common-page-size=16384' \
 		-o ../app/libs/golibs-lite.aar \
 		noizdns/mobile \

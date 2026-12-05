@@ -4,23 +4,21 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
+import javax.crypto.SecretKey
 
 object LockPasswordUtil {
-
-    init {
-        System.loadLibrary("slipstream")
-    }
-
-    private external fun nativeGetConfigKey(): ByteArray
 
     private const val FORMAT_VERSION: Byte = 0x01
     private const val IV_LENGTH = 12
     private const val GCM_TAG_BITS = 128
 
-    private val aesKey: SecretKeySpec by lazy {
-        val keyBytes = nativeGetConfigKey()
-        SecretKeySpec(keyBytes, "AES")
+    private val keyPattern = Regex("[0-9a-fA-F]{64}")
+
+    fun isValidConfigKey(hex: String): Boolean = keyPattern.matches(hex.trim())
+
+    fun parseConfigKey(hex: String): ByteArray {
+        require(isValidConfigKey(hex)) { "Enter a 64-digit hexadecimal key" }
+        return hex.trim().chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     }
 
     fun hashPassword(password: String): String {
@@ -47,7 +45,7 @@ object LockPasswordUtil {
         return hashHex == expectedHashHex
     }
 
-    fun encryptConfig(plaintext: String): ByteArray {
+    fun encryptConfig(plaintext: String, aesKey: SecretKey): ByteArray {
         val iv = ByteArray(IV_LENGTH).also { SecureRandom().nextBytes(it) }
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -62,7 +60,7 @@ object LockPasswordUtil {
         return result
     }
 
-    fun decryptConfig(data: ByteArray): String {
+    fun decryptConfig(data: ByteArray, aesKey: SecretKey): String {
         if (data.isEmpty() || data[0] != FORMAT_VERSION) {
             throw IllegalArgumentException("Unsupported encrypted format version")
         }

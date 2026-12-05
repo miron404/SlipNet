@@ -1,5 +1,8 @@
 package app.slipnet.tunnel
 
+import app.slipnet.domain.model.DnsResolver
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import app.slipnet.util.AppLog as Log
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
@@ -190,6 +193,7 @@ object DohBridge {
     }
 
     private var dohUrl: String = ""
+    @Volatile private var resolverOverride: List<DnsResolver> = emptyList()
     private var localAuthUsername: String? = null
     private var localAuthPassword: String? = null
     /**
@@ -290,11 +294,12 @@ object DohBridge {
         listenHost: String = "127.0.0.1",
         localAuthUsername: String? = null,
         localAuthPassword: String? = null,
-        upstreamSocksAddr: InetSocketAddress? = null
+        upstreamSocksAddr: InetSocketAddress? = null,
+        resolvers: List<DnsResolver> = emptyList()
     ): Result<Unit> {
         Log.i(TAG, "========================================")
         Log.i(TAG, "Starting DoH bridge")
-        Log.i(TAG, "  DoH URL: $dohUrl")
+        if (resolvers.isEmpty()) Log.i(TAG, "  DoH URL: $dohUrl")
         Log.i(TAG, "  Listen: $listenHost:$listenPort")
         Log.i(TAG, "  Local auth: ${if (!localAuthUsername.isNullOrEmpty()) "enabled" else "disabled"}")
         Log.i(TAG, "  Upstream SOCKS5: ${upstreamSocksAddr ?: "direct"}")
@@ -305,7 +310,8 @@ object DohBridge {
         this.localAuthUsername = localAuthUsername
         this.localAuthPassword = localAuthPassword
         this.upstreamSocksAddr = upstreamSocksAddr
-        httpClient = createHttpClient()
+        resolverOverride = resolvers
+        httpClient = if (resolvers.isEmpty()) createHttpClient() else null
 
         return try {
             val ss = bindServerSocket(listenHost, listenPort)
@@ -366,6 +372,7 @@ object DohBridge {
         }
         httpClient = null
         upstreamSocksAddr = null
+        resolverOverride = emptyList()
 
         logd("DoH bridge stopped")
     }
@@ -593,18 +600,13 @@ object DohBridge {
                 remoteSocket = dialThroughSocks5(upstream, destHost, destPort)
                 logd("CONNECT: $destHost:$destPort via SOCKS5 $upstream")
             } else {
-                remoteSocket = Socket()
-                // Resolve domain names via DoH so DNS doesn't leak to system/ISP resolver.
-                // SlipNet's process is excluded from VPN, so InetSocketAddress(hostname)
-                // would resolve via ISP DNS — defeating the purpose of DoH mode.
                 val connectHost = if (DomainRouter.isIpAddress(destHost)) {
                     destHost
                 } else {
-                    resolveViaDoH(destHost).also { ip ->
-                        if (ip != null) logd("CONNECT: resolved $destHost → $ip via DoH")
-                        else Log.w(TAG, "CONNECT: DoH resolution failed for $destHost, falling back to system DNS")
-                    } ?: destHost
+                    resolveHostname(destHost) ?: if (resolverOverride.isEmpty()) destHost
+                        else throw java.net.UnknownHostException(destHost)
                 }
+                remoteSocket = Socket()
                 remoteSocket.connect(InetSocketAddress(connectHost, destPort), TCP_CONNECT_TIMEOUT_MS)
             }
         } catch (e: Exception) {
@@ -653,7 +655,7 @@ object DohBridge {
 
     /**
      * Handle DNS-over-TCP (SOCKS5 CONNECT to port 53).
-     * Reads DNS messages with 2-byte length prefix, forwards via DoH, writes back.
+     * Reads DNS messages with 2-byte length prefix, forwards through the configured resolvers, writes back.
      */
     private fun handleDnsTcp(input: InputStream, output: OutputStream) {
         try {
@@ -676,7 +678,7 @@ object DohBridge {
                 val response = if (DnsUtils.isAAAAQuery(dnsQuery)) {
                     DnsUtils.buildAAAANoDataResponse(dnsQuery)
                 } else {
-                    forwardDnsViaDoH(dnsQuery)
+                    forwardDns(dnsQuery, tcp = true)
                 }
                 if (response != null && response.isNotEmpty()) {
                     synchronized(output) {
@@ -686,7 +688,7 @@ object DohBridge {
                         output.flush()
                     }
                 } else {
-                    logd("DNS-TCP: DoH returned no response")
+                    logd("DNS-TCP: resolver returned no response")
                     break
                 }
             }
@@ -699,7 +701,7 @@ object DohBridge {
 
     /**
      * Handle FWD_UDP (cmd 0x05) — hev-socks5-tunnel's UDP-over-TCP extension.
-     * DNS queries (port 53) are forwarded via DoH HTTPS.
+     * DNS queries (port 53) are forwarded through the configured resolvers HTTPS.
      * Non-DNS UDP is forwarded directly via DatagramSocket.
      */
     private fun handleFwdUdp(input: InputStream, output: OutputStream) {
@@ -767,17 +769,48 @@ object DohBridge {
 
     /**
      * Forward a UDP packet.
-     * DNS queries (port 53) go via DoH HTTPS.
+     * DNS queries (port 53) go through the configured resolvers.
      * Non-DNS UDP is forwarded directly when running unchained, or dropped
      * when chained behind a SOCKS5 upstream (e.g. Tor) that can't carry UDP.
      */
     private fun forwardUdpPacket(host: String, port: Int, payload: ByteArray): ByteArray? {
-        if (port == 53) return forwardDnsViaDoH(payload)
+        if (port == 53) return forwardDns(payload)
         if (upstreamSocksAddr != null) {
             logd("FWD_UDP: dropping non-DNS UDP to $host:$port (SOCKS5 upstream can't carry UDP)")
             return null
         }
         return forwardUdpDirect(host, port, payload)
+    }
+
+    private fun forwardDns(payload: ByteArray, tcp: Boolean = false): ByteArray? {
+        val resolvers = resolverOverride
+        if (resolvers.isEmpty()) return forwardDnsViaDoH(payload)
+
+        val upstream = upstreamSocksAddr
+        for (resolver in resolvers) {
+            val response = try {
+                if (tcp || upstream != null) {
+                    val socket = if (upstream == null) Socket() else dialThroughSocks5(upstream, resolver.host, resolver.port)
+                    socket.use {
+                        if (upstream == null) it.connect(InetSocketAddress(resolver.host, resolver.port), 1500)
+                        it.soTimeout = 1500
+                        val output = DataOutputStream(it.getOutputStream())
+                        output.writeShort(payload.size)
+                        output.write(payload)
+                        output.flush()
+                        val input = DataInputStream(it.getInputStream())
+                        ByteArray(input.readUnsignedShort()).also { bytes -> input.readFully(bytes) }
+                    }
+                } else {
+                    forwardUdpDirect(resolver.host, resolver.port, payload, timeoutMs = 1500)
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (response != null && response.size >= 12 && payload.size >= 12 &&
+                response[0] == payload[0] && response[1] == payload[1]) return response
+        }
+        return null
     }
 
     /**
@@ -886,12 +919,12 @@ object DohBridge {
     /**
      * Forward non-DNS UDP directly via DatagramSocket.
      */
-    private fun forwardUdpDirect(host: String, port: Int, payload: ByteArray): ByteArray? {
+    private fun forwardUdpDirect(host: String, port: Int, payload: ByteArray, timeoutMs: Int = 5000): ByteArray? {
         val socket = DatagramSocket()
         try {
-            socket.soTimeout = 5000
-            val address = InetAddress.getByName(host)
-            val request = DatagramPacket(payload, payload.size, address, port)
+            socket.soTimeout = timeoutMs
+            socket.connect(InetAddress.getByName(host), port)
+            val request = DatagramPacket(payload, payload.size)
             socket.send(request)
 
             val buffer = ByteArray(4096)
@@ -943,13 +976,13 @@ object DohBridge {
     }
 
     /**
-     * Resolve a hostname to an IPv4 address using DoH.
-     * Builds a DNS A query, sends it through [forwardDnsViaDoH], and parses the response.
+     * Resolve a hostname to an IPv4 address.
+     * Builds a DNS A query, sends it through [forwardDns], and parses the response.
      * Returns the resolved IP string or null if resolution fails.
      */
-    private fun resolveViaDoH(hostname: String): String? {
+    private fun resolveHostname(hostname: String): String? {
         val query = buildDnsAQuery(hostname)
-        val response = forwardDnsViaDoH(query) ?: return null
+        val response = forwardDns(query) ?: return null
         return parseDnsAResponse(response)
     }
 

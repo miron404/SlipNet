@@ -142,20 +142,6 @@ fun ProfileListItem(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (profile.isExpired) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Expired",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = DisconnectedRed,
-                            modifier = Modifier
-                                .background(
-                                    DisconnectedRed.copy(alpha = 0.15f),
-                                    RoundedCornerShape(4.dp)
-                                )
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
                     if (!profile.tunnelType.isAvailable()) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(

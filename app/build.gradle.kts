@@ -1,7 +1,4 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import java.net.URL
-import java.io.FileOutputStream
-import java.util.zip.ZipInputStream
 import java.util.Properties
 
 plugins {
@@ -36,17 +33,8 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(keystorePropertiesFile.inputStream())
 }
 
-// Config encryption key from local.properties
-val localPropertiesFile = rootProject.file("local.properties")
-val localProperties = Properties()
-if (localPropertiesFile.exists()) {
-    localProperties.load(localPropertiesFile.inputStream())
-}
-val configEncryptionKey = localProperties.getProperty("CONFIG_ENCRYPTION_KEY", "")
-
 // OpenSSL configuration
-val opensslVersion = "3.0.15"
-val opensslBaseDir = file("${System.getenv("HOME")}/android-openssl/android-ssl")
+val opensslBaseDir = file(System.getenv("SLIPNET_OPENSSL_DIR") ?: "${System.getProperty("user.home")}/android-openssl/android-ssl")
 val supportedAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
 
 // Check if OpenSSL is available for all ABIs
@@ -81,7 +69,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "app.slipnet"
+        applicationId = "io.github.miron404.slipnet"
         minSdk = minSdkVersion
         targetSdk = 35
         versionCode = appVersionCode
@@ -108,6 +96,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+        }
         release {
             isShrinkResources = true
             isMinifyEnabled = true
@@ -161,110 +152,16 @@ kotlin {
     }
 }
 
-val cargoHome = System.getenv("HOME") + "/.cargo"
+val cargoHome = System.getenv("CARGO_HOME") ?: "${System.getProperty("user.home")}/.cargo"
 val cargoBin = "$cargoHome/bin"
 
-// Task to setup OpenSSL for Android
-tasks.register("setupOpenSsl") {
+tasks.register<Exec>("setupOpenSsl") {
     group = "build setup"
-    description = "Downloads and sets up OpenSSL for Android if not present"
-
-    doLast {
-        if (isOpenSslAvailable()) {
-            println("OpenSSL for Android is already available at: $opensslBaseDir")
-            return@doLast
-        }
-
-        println("OpenSSL for Android not found. Setting up...")
-
-        val downloadUrl = "https://github.com/passy/build-openssl-android/releases/download/v${opensslVersion}/openssl-${opensslVersion}-android.zip"
-        val tempZip = file("${buildDir}/tmp/openssl-android.zip")
-        val extractDir = file("${buildDir}/tmp/openssl-extract")
-
-        // Create directories
-        tempZip.parentFile.mkdirs()
-        extractDir.mkdirs()
-        opensslBaseDir.mkdirs()
-
-        println("Downloading OpenSSL from: $downloadUrl")
-
-        try {
-            // Try primary download source
-            downloadFile(downloadUrl, tempZip)
-        } catch (e: Exception) {
-            println("Primary download failed, trying alternative source...")
-            // Alternative: build from source using script
-            val buildScript = file("$projectDir/scripts/build-openssl-android.sh")
-            if (buildScript.exists()) {
-                exec {
-                    commandLine("bash", buildScript.absolutePath)
-                    environment("OPENSSL_VERSION", opensslVersion)
-                    environment("OUTPUT_DIR", opensslBaseDir.absolutePath)
-                    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
-                }
-                return@doLast
-            } else {
-                throw GradleException("""
-                    Failed to download OpenSSL for Android.
-
-                    Please manually set up OpenSSL:
-                    1. Download pre-built OpenSSL for Android
-                    2. Extract to: $opensslBaseDir
-                    3. Ensure each ABI folder (arm64-v8a, armeabi-v7a, x86, x86_64) contains:
-                       - lib/libssl.a
-                       - lib/libcrypto.a
-                       - include/openssl/
-
-                    Or run: ./scripts/build-openssl-android.sh
-                """.trimIndent())
-            }
-        }
-
-        println("Extracting OpenSSL...")
-        extractZip(tempZip, extractDir)
-
-        // Copy to final location
-        supportedAbis.forEach { abi ->
-            val srcDir = extractDir.resolve(abi)
-            val dstDir = opensslBaseDir.resolve(abi)
-            if (srcDir.exists()) {
-                srcDir.copyRecursively(dstDir, overwrite = true)
-                println("Installed OpenSSL for $abi")
-            }
-        }
-
-        // Cleanup
-        tempZip.delete()
-        extractDir.deleteRecursively()
-
-        println("OpenSSL setup complete!")
-    }
-}
-
-fun downloadFile(url: String, destination: File) {
-    URL(url).openStream().use { input ->
-        FileOutputStream(destination).use { output ->
-            input.copyTo(output)
-        }
-    }
-}
-
-fun extractZip(zipFile: File, destDir: File) {
-    ZipInputStream(zipFile.inputStream()).use { zis ->
-        var entry = zis.nextEntry
-        while (entry != null) {
-            val destFile = File(destDir, entry.name)
-            if (entry.isDirectory) {
-                destFile.mkdirs()
-            } else {
-                destFile.parentFile?.mkdirs()
-                destFile.outputStream().use { fos ->
-                    zis.copyTo(fos)
-                }
-            }
-            entry = zis.nextEntry
-        }
-    }
+    description = "Builds OpenSSL from source for Android"
+    onlyIf { !isOpenSslAvailable() }
+    commandLine("bash", "$projectDir/scripts/build-openssl-android.sh")
+    environment("OUTPUT_DIR", opensslBaseDir.absolutePath)
+    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
 }
 
 // Task to verify OpenSSL setup
@@ -296,7 +193,7 @@ tasks.register("verifyOpenSsl") {
                 Missing files in $opensslBaseDir:
                 ${missing.joinToString("\n  - ", prefix = "  - ")}
 
-                Run './gradlew setupOpenSsl' to download and set up OpenSSL.
+                Run './gradlew setupOpenSsl' to build OpenSSL from source.
             """.trimIndent())
         }
 
@@ -358,9 +255,6 @@ cargo {
         spec.environment("OPENSSL_SSL_LIBRARY", opensslAbiDir.resolve("lib/libssl.a").absolutePath)
         spec.environment("OPENSSL_USE_STATIC_LIBS", "1")
 
-        // Pass config encryption key to Rust build.rs for obfuscation
-        spec.environment("CONFIG_ENCRYPTION_KEY", configEncryptionKey)
-
         // Remap the build-machine home directory out of Rust panic strings.
         // CARGO_ENCODED_RUSTFLAGS is appended to rustflags in .cargo/config.toml
         // so the link-arg flags there are preserved.
@@ -379,11 +273,16 @@ cargo {
     }
 }
 
-// Make cargo build tasks depend on OpenSSL verification
+val prepareSlipstream by tasks.registering(Exec::class) {
+    workingDir("$projectDir/src/main/rust/slipstream-rust")
+    commandLine("bash", "$projectDir/scripts/prepare-slipstream.sh")
+}
+
+// Make cargo build tasks depend on source preparation and OpenSSL verification
 tasks.whenTaskAdded {
     when (name) {
         "cargoBuildArm", "cargoBuildArm64", "cargoBuildX86_64" -> {
-            dependsOn("verifyOpenSsl")
+            dependsOn("verifyOpenSsl", prepareSlipstream)
         }
         "mergeFullDebugJniLibFolders", "mergeFullReleaseJniLibFolders",
         "mergeLiteDebugJniLibFolders", "mergeLiteReleaseJniLibFolders" -> {
@@ -408,11 +307,6 @@ dependencies {
     // Full: DNSTT + Snowflake, Lite: DNSTT only (smaller binary)
     "fullImplementation"(files("libs/golibs-full.aar"))
     "liteImplementation"(files("libs/golibs-lite.aar"))
-
-    // Tor binary for Snowflake tunnel — libtor.so extracted from
-    // info.guardianproject:tor-android:0.4.9.5 into jniLibs/
-    // (AAR excluded as Gradle dep because its Kotlin metadata 2.3.0
-    //  is incompatible with Room 2.6.1 kapt processor)
 
     // Compose BOM
     val composeBom = platform("androidx.compose:compose-bom:2026.01.01")

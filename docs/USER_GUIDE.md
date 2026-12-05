@@ -227,7 +227,7 @@ These fields appear above the scan button. Most have sane defaults — only touc
 - **Resolver Port** — port the resolver listens on (53 unless overridden).
 - **E2E Timeout** — per-resolver tunnel-test timeout. Default 15000 ms.
 - **E2E Concurrency** — parallel tunnel tests. 1–10. **Slipstream max 1** because QUIC tunnels can't share a port.
-- **Test URL** — what the tunnel will fetch to prove connectivity. Default `http://www.gstatic.com/generate_204` (returns 204 No Content — small, fast, doesn't depend on DNS resolution inside the tunnel).
+- **Test URL** — what the tunnel will fetch to prove connectivity. Set your own HTTP URL. With the field empty the app verifies the tunnel handshake.
 - **Full Verification** — when on, fetches the test URL through the live tunnel; when off, only confirms the tunnel handshake completes.
 
 **Prism-only**
@@ -364,7 +364,6 @@ Open **Settings** to tune the app.
 
 **Diagnostics**
 - **Debug logging** — verbose logs for support.
-- **Device ID / IP** — copy for support requests.
 - **Check for updates** — pulls the latest release.
 
 ---
@@ -507,7 +506,7 @@ SlipNet exports use three URI schemes. They are **not** equivalent — the secur
 
 **`slipnet://`** — readable by anyone who can run base64. Use only for trusted recipients.
 
-**`slipnet-enc://`** — produced when you export a single profile with a lock (password, optional expiration date, optional device-binding, hidden resolvers, no-resharing). The payload is AES-256-GCM encrypted, **but the AES key is baked into the SlipNet app itself**, not derived from your password. The password you set is checked by the recipient's app — it controls **how** the recipient can use the profile (use only, no editing, expires on date X, bound to one device, resolvers hidden). It does **not** keep your config secret from anyone with the SlipNet APK. Treat it as a **sharing-control** mechanism, not real confidentiality.
+**`slipnet-enc://`** — uses your AES-256-GCM key. Save it under Settings → Config encryption. A matching key imports profiles as editable and exportable.
 
 **`slipnet-bundle-enc://`** — produced by **Export All (Encrypted)**. This one *is* real password-derived encryption (your password is the key material). Suitable for off-device backups.
 
@@ -529,7 +528,6 @@ Rules of thumb:
 
 - For wider distribution, host on a **VPS bought outside the country** with a domain registered through an **off-shore registrar**. On that same VPS, **enable Warp from inside SlipGate** so the server's egress goes through Cloudflare Warp and the real VPS IP is never exposed downstream.
 - Share configs **privately** (1-to-1, end-to-end-encrypted chat) — not in groups, not on websites, not pinned in channels.
-- Use `slipnet-enc://` lock features (expiration, device-bind, hide-resolvers, no-resharing) to **slow down** abuse, not to make a config publicly shareable.
 
 > ⚠️ A `slipnet://` link contains your credentials. Never post yours in a public group.
 > ⚠️ A `slipnet-enc://` link is **not** safe to post publicly either — the SlipNet app can decrypt it. The lock controls usage, not secrecy. The encryption protects the *credentials* on the wire; it does **not** protect the *domain identity* once the link is in the open.
@@ -786,7 +784,7 @@ SlipNet *کلاینت* است. برای کار به یک **سرور** نیاز �
 - **Resolver Port** — پورتی که ریزالور گوش می‌دهد (۵۳ مگر تغییر داده باشید).
 - **E2E Timeout** — تایم‌اوت تست تونل هر ریزالور. پیش‌فرض ۱۵۰۰۰ ms.
 - **E2E Concurrency** — تعداد تست تونل موازی. ۱ تا ۱۰. **Slipstream حداکثر ۱** چون تونل‌های QUIC نمی‌توانند پورت را به اشتراک بگذارند.
-- **Test URL** — چیزی که تونل برای اثبات اتصال می‌گیرد. پیش‌فرض `http://www.gstatic.com/generate_204` (پاسخ 204 No Content — کوچک، سریع، به DNS داخل تونل وابسته نیست).
+- **Test URL** — چیزی که تونل برای اثبات اتصال می‌گیرد. آدرس HTTP دلخواه را وارد کنید. اگر این قسمت خالی باشد فقط برقراری تونل بررسی می‌شود.
 - **Full Verification** — وقتی روشن است، URL تست را از تونل زنده می‌گیرد؛ وقتی خاموش، فقط تأیید می‌کند که handshake تونل کامل شد.
 
 **فقط Prism**
@@ -923,7 +921,6 @@ SlipNet *کلاینت* است. برای کار به یک **سرور** نیاز �
 
 **Diagnostics**
 - **Debug logging** — لاگ پرجزئیات برای پشتیبانی.
-- **Device ID / IP** — برای درخواست پشتیبانی کپی کنید.
 - **Check for updates** — آخرین نسخه را می‌گیرد.
 
 ---
@@ -1066,7 +1063,7 @@ SlipNet سه نوع URI برای خروجی دارد. این‌ها **هم‌ا�
 
 **`slipnet://`** — هرکسی با base64 می‌تواند بخواند. فقط برای گیرنده‌ی مورد اعتماد.
 
-**`slipnet-enc://`** — وقتی یک پروفایل تکی را با قفل خروجی می‌گیرید (رمز، تاریخ انقضا اختیاری، قید به یک دستگاه، مخفی‌سازی resolverها، عدم اجازه‌ی بازنشر). محتوا با AES-256-GCM رمز می‌شود، **اما کلید AES درون اپ SlipNet جاسازی شده** و از رمز شما مشتق نمی‌شود. رمزی که می‌گذارید توسط اپ گیرنده بررسی می‌شود و فقط **نحوه‌ی استفاده** را کنترل می‌کند (فقط استفاده، عدم ویرایش، انقضا، قید به دستگاه، مخفی‌بودن resolverها). محرمانگی کانفیگ در برابر کسی که اپ را نصب دارد تأمین نمی‌شود. این را یک ابزار **کنترل اشتراک‌گذاری** بدانید، نه محرمانگی واقعی.
+**`slipnet-enc://`** — کلید ۶۴ رقمی هگز AES-256 را در Settings → Config encryption ذخیره کنید. با کلید درست، پروفایل هنگام وارد کردن قابل ویرایش و صادر کردن می‌شود.
 
 **`slipnet-bundle-enc://`** — توسط **Export All (Encrypted)** ساخته می‌شود. این یکی واقعاً با رمز عبور خودتان رمزنگاری می‌شود و برای پشتیبان‌گیری مناسب است.
 

@@ -125,3 +125,6 @@ cli/slipnet.exe
 
 # Claude Code local config
 .claude/
+
+# Locally built Full native libraries
+app/src/full/jniLibs/

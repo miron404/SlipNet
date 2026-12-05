@@ -14,15 +14,20 @@ data class LogEntry(val id: Long, val raw: String, val level: Char)
 /**
  * In-memory log buffer that wraps [android.util.Log].
  *
- * Every call forwards to the real Android logger AND appends to a ring buffer
- * that the debug-log UI can observe without spawning a `logcat` process
- * (which triggers Google Play Protect).
+ * Debug logging adds messages to a local ring buffer and Android logcat.
+ * The in-app debug log observes the buffer directly.
  *
  * Usage: replace `import android.util.Log` with
  *        `import app.slipnet.util.AppLog as Log`
  * — no other code changes needed.
  */
 object AppLog {
+    @Volatile var enabled = false
+        set(value) {
+            field = value
+            if (!value) clear()
+        }
+
     private const val MAX_LINES = 500
     private val nextId = AtomicLong(0)
     private val buffer = ArrayDeque<LogEntry>()
@@ -57,6 +62,7 @@ object AppLog {
             LogEntry(id, "$level/$tag: $msg", level)
         }
         synchronized(buffer) {
+            if (!enabled) return
             buffer.addLast(entry)
             while (buffer.size > MAX_LINES) buffer.removeFirst()
         }
@@ -134,38 +140,45 @@ object AppLog {
     }
 
     fun v(tag: String, msg: String): Int {
+        if (!enabled) return 0
         if (!shouldRedact(tag)) append('V', tag, msg)
         return android.util.Log.v(tag, msg)
     }
 
     fun d(tag: String, msg: String): Int {
+        if (!enabled) return 0
         if (!shouldRedact(tag)) append('D', tag, msg)
         return android.util.Log.d(tag, msg)
     }
 
     fun i(tag: String, msg: String): Int {
+        if (!enabled) return 0
         if (!shouldRedact(tag)) append('I', tag, msg)
         return android.util.Log.i(tag, msg)
     }
 
     fun w(tag: String, msg: String): Int {
+        if (!enabled) return 0
         if (!shouldRedact(tag)) append('W', tag, msg)
         return android.util.Log.w(tag, msg)
     }
 
     @JvmStatic
     fun w(tag: String, msg: String, tr: Throwable?): Int {
+        if (!enabled) return 0
         if (!shouldRedact(tag)) append('W', tag, if (tr != null) "$msg\n${tr.stackTraceToString()}" else msg)
         return android.util.Log.w(tag, msg, tr)
     }
 
     fun e(tag: String, msg: String): Int {
+        if (!enabled) return 0
         if (!shouldRedact(tag)) append('E', tag, msg)
         return android.util.Log.e(tag, msg)
     }
 
     @JvmStatic
     fun e(tag: String, msg: String, tr: Throwable?): Int {
+        if (!enabled) return 0
         if (!shouldRedact(tag)) append('E', tag, if (tr != null) "$msg\n${tr.stackTraceToString()}" else msg)
         return android.util.Log.e(tag, msg, tr)
     }
