@@ -2366,7 +2366,6 @@ private fun AddressSettingItem(
 }
 
 @Composable
-@Composable
 private fun ConfigKeySettingItem(
     currentKey: String,
     error: String?,
@@ -2471,6 +2470,7 @@ private fun ConfigKeySettingItem(
     }
 }
 
+@Composable
 private fun TextFieldSettingItem(
     icon: ImageVector,
     title: String,
