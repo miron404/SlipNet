@@ -49,6 +49,9 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Public
@@ -97,6 +100,7 @@ import app.slipnet.data.local.datastore.DomainRoutingMode
 import app.slipnet.data.local.datastore.SplitTunnelingMode
 import app.slipnet.data.local.datastore.SshCipher
 import app.slipnet.tunnel.GeoBypassCountry
+import app.slipnet.util.ConfigKeyStore
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
@@ -117,6 +121,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -127,6 +132,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import kotlin.math.roundToInt
@@ -140,6 +147,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val configKeyError by viewModel.configKeyError.collectAsState()
     val scrollState = rememberScrollState()
 
     var showDarkModeDialog by remember { mutableStateOf(false) }
@@ -784,6 +792,19 @@ fun SettingsScreen(
                         DarkMode.SYSTEM -> "Follow system"
                     },
                     onClick = { showDarkModeDialog = true }
+                )
+            }
+
+            // Config Encryption Key
+            SettingsSection(
+                title = "Config Encryption Key",
+                subtitle = "Used for slipnet-enc:// profile configs"
+            ) {
+                ConfigKeySettingItem(
+                    currentKey = uiState.configKey,
+                    error = configKeyError,
+                    onSave = { viewModel.setConfigKey(it) },
+                    onClearError = { viewModel.clearConfigKeyError() }
                 )
             }
 
@@ -2345,6 +2366,111 @@ private fun AddressSettingItem(
 }
 
 @Composable
+@Composable
+private fun ConfigKeySettingItem(
+    currentKey: String,
+    error: String?,
+    onSave: (String) -> Unit,
+    onClearError: () -> Unit
+) {
+    // Local copy so typing does not round-trip through DataStore on every keystroke
+    var input by remember(currentKey) { mutableStateOf(currentKey) }
+    var revealed by remember { mutableStateOf(false) }
+
+    val normalizedInput = ConfigKeyStore.normalize(input)
+    val isValid = ConfigKeyStore.isValid(normalizedInput)
+    val isDirty = normalizedInput != ConfigKeyStore.normalize(currentKey)
+
+    val supporting = when {
+        error != null -> error
+        !isValid -> "Key must be exactly ${ConfigKeyStore.KEY_HEX_LENGTH} hex characters (32 bytes)"
+        normalizedInput.isEmpty() -> "Not set - slipnet-enc:// configs use the key compiled into this build"
+        else -> "Configs encrypted with a different key cannot be decrypted"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Key,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(24.dp)
+            )
+            Text(
+                text = "Encryption key",
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(start = 16.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = input,
+            onValueChange = {
+                input = it
+                onClearError()
+            },
+            label = { Text("AES-256 key (hex)") },
+            placeholder = { Text("Leave empty to use the built-in key") },
+            supportingText = { Text(supporting) },
+            isError = error != null || !isValid,
+            singleLine = true,
+            textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace),
+            visualTransformation = if (revealed) VisualTransformation.None
+                else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { revealed = !revealed }) {
+                    Icon(
+                        imageVector = if (revealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (revealed) "Hide key" else "Show key"
+                    )
+                }
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 40.dp)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 40.dp),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(
+                onClick = {
+                    input = ConfigKeyStore.randomKeyHex()
+                    onClearError()
+                }
+            ) {
+                Text("Generate")
+            }
+            if (currentKey.isNotEmpty()) {
+                TextButton(
+                    onClick = {
+                        input = ""
+                        onSave("")
+                    }
+                ) {
+                    Text("Clear")
+                }
+            }
+            TextButton(
+                onClick = { onSave(input) },
+                enabled = isDirty && (normalizedInput.isEmpty() || isValid)
+            ) {
+                Text("Save")
+            }
+        }
+    }
+}
+
 private fun TextFieldSettingItem(
     icon: ImageVector,
     title: String,

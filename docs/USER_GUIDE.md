@@ -502,12 +502,19 @@ SlipNet exports use three URI schemes. They are **not** equivalent — the secur
 | Scheme | What it is | Encryption key |
 |---|---|---|
 | `slipnet://` | Plain base64-encoded profile | None — anyone can decode it |
-| `slipnet-enc://` | Single **locked** profile (single-recipient share) | App-baked key from SlipNet's native library |
+| `slipnet-enc://` | Single **locked** profile (single-recipient share) | App-baked key from SlipNet's native library, or the key you set in Settings |
 | `slipnet-bundle-enc://` | Multi-profile **password-encrypted** backup bundle | Derived from your password |
 
 **`slipnet://`** — readable by anyone who can run base64. Use only for trusted recipients.
 
 **`slipnet-enc://`** — produced when you export a single profile with a lock (password, optional expiration date, optional device-binding, hidden resolvers, no-resharing). The payload is AES-256-GCM encrypted, **but the AES key is baked into the SlipNet app itself**, not derived from your password. The password you set is checked by the recipient's app — it controls **how** the recipient can use the profile (use only, no editing, expires on date X, bound to one device, resolvers hidden). It does **not** keep your config secret from anyone with the SlipNet APK. Treat it as a **sharing-control** mechanism, not real confidentiality.
+
+You can replace the built-in key under **Settings → Config Encryption Key** (64 hex characters, 32 bytes). When a key is set there, it is used for both encrypting and decrypting `slipnet-enc://` configs, so self-built APKs no longer need a build-time secret — the same key is simply entered in the app. Key behaviour worth knowing:
+
+- The key is local to the device; it is not sent anywhere and is not part of profile exports.
+- Setting a key makes links encrypted with a *different* key undecryptable — including links you exported earlier.
+- Leaving the field empty means "use the key compiled into this build".
+- The key survives *Reset all settings* so a reset cannot lock you out of your own exports.
 
 **`slipnet-bundle-enc://`** — produced by **Export All (Encrypted)**. This one *is* real password-derived encryption (your password is the key material). Suitable for off-device backups.
 

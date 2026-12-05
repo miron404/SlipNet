@@ -126,6 +126,8 @@ class PreferencesDataStore @Inject constructor(
         val SCANNER_COUNTRY = stringPreferencesKey("scanner_country")
         val SCANNER_SAMPLE_COUNT = intPreferencesKey("scanner_sample_count")
         val SCANNER_CUSTOM_RANGE = stringPreferencesKey("scanner_custom_range")
+        // Config Encryption Key (user override for slipnet-enc:// configs, 64 hex chars)
+        val CONFIG_ENCRYPTION_KEY = stringPreferencesKey("config_encryption_key")
         // Update Checker Keys
         val SKIPPED_UPDATE_VERSION = stringPreferencesKey("skipped_update_version")
         val LAST_UPDATE_CHECK_TIME = longPreferencesKey("last_update_check_time")
@@ -273,6 +275,28 @@ class PreferencesDataStore @Inject constructor(
     suspend fun setProxyAuthPassword(password: String) {
         dataStore.edit { prefs ->
             prefs[Keys.PROXY_AUTH_PASSWORD] = password
+        }
+    }
+
+    // ── Config Encryption Key ───────────────────────────────────────────
+
+    /**
+     * User-supplied AES-256 key (64 hex chars) used to encrypt/decrypt
+     * `slipnet-enc://` profile configs. Empty means "use the key that was
+     * compiled into the app".
+     */
+    val configEncryptionKey: Flow<String> = dataStore.data.map { prefs ->
+        prefs[Keys.CONFIG_ENCRYPTION_KEY] ?: ""
+    }
+
+    suspend fun setConfigEncryptionKey(keyHex: String) {
+        dataStore.edit { prefs ->
+            val normalized = keyHex.trim().lowercase()
+            if (normalized.isEmpty()) {
+                prefs.remove(Keys.CONFIG_ENCRYPTION_KEY)
+            } else {
+                prefs[Keys.CONFIG_ENCRYPTION_KEY] = normalized
+            }
         }
     }
 
@@ -998,6 +1022,7 @@ class PreferencesDataStore @Inject constructor(
             val proxyAuthEnabled = prefs[Keys.PROXY_AUTH_ENABLED]
             val proxyAuthUsername = prefs[Keys.PROXY_AUTH_USERNAME]
             val proxyAuthPassword = prefs[Keys.PROXY_AUTH_PASSWORD]
+            val configEncryptionKey = prefs[Keys.CONFIG_ENCRYPTION_KEY]
 
             prefs.clear()
 
@@ -1013,6 +1038,9 @@ class PreferencesDataStore @Inject constructor(
             proxyAuthEnabled?.let { prefs[Keys.PROXY_AUTH_ENABLED] = it }
             proxyAuthUsername?.let { prefs[Keys.PROXY_AUTH_USERNAME] = it }
             proxyAuthPassword?.let { prefs[Keys.PROXY_AUTH_PASSWORD] = it }
+            // The key is not a cosmetic setting: dropping it would make every
+            // previously exported slipnet-enc:// config unreadable.
+            configEncryptionKey?.let { prefs[Keys.CONFIG_ENCRYPTION_KEY] = it }
         }
     }
 

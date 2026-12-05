@@ -5,9 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
 import app.slipnet.data.local.datastore.PreferencesDataStore
+import app.slipnet.util.ConfigKeyStore
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -23,6 +25,11 @@ class SlipNetApp : Application() {
         super.onCreate()
         createNotificationChannels()
         appScope.launch { preferencesDataStore.ensureProxyPortInitialized() }
+        appScope.launch {
+            // Load the user-configured slipnet-enc:// key, if any, before any
+            // profile import/export can happen.
+            ConfigKeyStore.setKeyHex(preferencesDataStore.configEncryptionKey.first())
+        }
     }
 
     private fun createNotificationChannels() {

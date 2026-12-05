@@ -9,6 +9,7 @@ import app.slipnet.data.local.datastore.PreferencesDataStore
 import app.slipnet.data.local.datastore.SplitTunnelingMode
 import app.slipnet.data.local.datastore.SshCipher
 import app.slipnet.tunnel.GeoBypassCountry
+import app.slipnet.util.ConfigKeyStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +75,8 @@ data class SettingsUiState(
     val remoteDnsMode: String = "default",
     val customRemoteDns: String = "",
     val customRemoteDnsFallback: String = "",
+    // Config encryption key (slipnet-enc://), 64 hex chars, empty = key built into the app
+    val configKey: String = "",
     // Update checker
     val updateCheckResult: UpdateCheckResult = UpdateCheckResult.IDLE
 )
@@ -93,6 +96,11 @@ class SettingsViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+
+    // Transient validation error for the encryption key field (not persisted,
+    // and kept out of SettingsUiState so DataStore emissions do not clear it).
+    private val _configKeyError = MutableStateFlow<String?>(null)
+    val configKeyError: StateFlow<String?> = _configKeyError.asStateFlow()
 
     init {
         loadSettings()
@@ -269,6 +277,8 @@ class SettingsViewModel @Inject constructor(
                     dnsPoolText = pool.second,
                     dnsPoolFullVerification = pool.third
                 )
+            }.combine(preferencesDataStore.configEncryptionKey) { state, key ->
+                state.copy(configKey = key)
             }.collect { newState ->
                 // Preserve update check state across DataStore re-emissions
                 _uiState.value = newState.copy(updateCheckResult = _uiState.value.updateCheckResult)
@@ -292,6 +302,28 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             preferencesDataStore.setDebugLogging(enabled)
         }
+    }
+
+    // Config Encryption Key
+    /**
+     * Stores the user's AES key for `slipnet-enc://` configs. Pass an empty
+     * string to fall back to the key compiled into the app.
+     */
+    fun setConfigKey(keyHex: String) {
+        val normalized = ConfigKeyStore.normalize(keyHex)
+        if (!ConfigKeyStore.setKeyHex(normalized)) {
+            _configKeyError.value = "Key must be exactly ${ConfigKeyStore.KEY_HEX_LENGTH} hex characters (32 bytes)"
+            return
+        }
+        _configKeyError.value = null
+        _uiState.value = _uiState.value.copy(configKey = normalized)
+        viewModelScope.launch {
+            preferencesDataStore.setConfigEncryptionKey(normalized)
+        }
+    }
+
+    fun clearConfigKeyError() {
+        _configKeyError.value = null
     }
 
     // Proxy-Only Mode

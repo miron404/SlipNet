@@ -18,10 +18,12 @@ object LockPasswordUtil {
     private const val IV_LENGTH = 12
     private const val GCM_TAG_BITS = 128
 
-    private val aesKey: SecretKeySpec by lazy {
-        val keyBytes = nativeGetConfigKey()
-        SecretKeySpec(keyBytes, "AES")
-    }
+    /**
+     * The key set in Settings wins over the key compiled into the app, so a
+     * self-built APK can be pointed at an existing key without a rebuild.
+     */
+    private fun aesKey(): SecretKeySpec =
+        SecretKeySpec(ConfigKeyStore.key() ?: nativeGetConfigKey(), "AES")
 
     fun hashPassword(password: String): String {
         val salt = ByteArray(16)
@@ -51,7 +53,7 @@ object LockPasswordUtil {
         val iv = ByteArray(IV_LENGTH).also { SecureRandom().nextBytes(it) }
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, aesKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.init(Cipher.ENCRYPT_MODE, aesKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
         val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
 
         // [version(1)] [iv(12)] [ciphertext+tag(variable)]
@@ -76,7 +78,7 @@ object LockPasswordUtil {
         val ciphertext = data.copyOfRange(1 + IV_LENGTH, data.size)
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, aesKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.init(Cipher.DECRYPT_MODE, aesKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
         val plainBytes = cipher.doFinal(ciphertext)
         return String(plainBytes, Charsets.UTF_8)
     }
