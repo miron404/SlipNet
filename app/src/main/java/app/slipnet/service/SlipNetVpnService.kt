@@ -4481,12 +4481,12 @@ class SlipNetVpnService : VpnService() {
                     }
                 }
 
-                // Resolve SSH hostname via global DNS if set (same as initial connect)
-                val reconnectGlobalDnsIp = if (preferencesDataStore.globalResolverEnabled.first()) {
-                    preferencesDataStore.globalResolverList.first()
-                        .split(",", "\n").firstOrNull()?.trim()?.split(":")?.firstOrNull()
-                        ?.takeIf { DomainRouter.isIpAddress(it) }
-                } else null
+                // Resolve SSH hostname via global DNS if set (same as initial connect).
+                // Goes through the parser so the "local" entry resolves to this
+                // device's DNS server here too.
+                val reconnectGlobalDnsIp = preferencesDataStore.parsedGlobalResolvers()
+                    .firstOrNull { DomainRouter.isIpAddress(it.host) }
+                    ?.host
                 val reconnectProfile = if (reconnectGlobalDnsIp != null && !DomainRouter.isIpAddress(profile.domain)) {
                     val resolved = VpnRepositoryImpl.resolveHost(profile.domain, reconnectGlobalDnsIp)
                     if (resolved != profile.domain) profile.copy(domain = resolved) else profile

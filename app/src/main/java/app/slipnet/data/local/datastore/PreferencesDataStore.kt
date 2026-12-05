@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.slipnet.domain.model.DnsResolver
+import app.slipnet.util.SystemDns
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -743,6 +744,13 @@ class PreferencesDataStore @Inject constructor(
         const val DEFAULT_MTU = 1280
         /** Fallback only — [ensureProxyPortInitialized] assigns a random port on first launch. */
         const val DEFAULT_PROXY_PORT = 10880
+
+        /** Global resolver list entry that means "the DNS server this device uses right now". */
+        const val LOCAL_RESOLVER_TOKEN = "local"
+
+        /** True when [entry] is the "use this device's DNS server" token. */
+        fun isLocalResolverEntry(entry: String): Boolean =
+            entry.trim().equals(LOCAL_RESOLVER_TOKEN, ignoreCase = true)
     }
 
     // --- Global DNS Resolver Override ---
@@ -795,18 +803,35 @@ class PreferencesDataStore @Inject constructor(
      * (Connect path, ping flow) should not duplicate this string-splitting
      * logic. Format: comma- or newline-separated `host[:port]`, port defaults
      * to 53.
+     *
+     * The special entry [LOCAL_RESOLVER_TOKEN] is replaced with the DNS server
+     * the device currently uses, which is what tunnel profiles already offer
+     * per-profile (it keeps the operator's resolver, which is often the only
+     * one that can reach the tunnel's authoritative server).
      */
     suspend fun parsedGlobalResolvers(): List<DnsResolver> = parsedGlobalResolversFlow.first()
 
     /** Reactive variant of [parsedGlobalResolvers]; emits whenever the user toggles the override or edits the list. */
     val parsedGlobalResolversFlow: Flow<List<DnsResolver>> =
         combine(globalResolverEnabled, globalResolverList) { enabled, list ->
-            if (!enabled) emptyList()
-            else list.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
-                .map { entry ->
-                    val parts = entry.split(":")
-                    DnsResolver(host = parts[0], port = parts.getOrNull(1)?.toIntOrNull() ?: 53)
+            if (!enabled) {
+                emptyList()
+            } else {
+                val entries = list.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
+                val resolvedLocalDns = if (entries.any { isLocalResolverEntry(it) }) {
+                    withContext(Dispatchers.IO) { SystemDns.currentIpv4(context) }
+                } else {
+                    null
                 }
+                entries.mapNotNull { entry ->
+                    if (isLocalResolverEntry(entry)) {
+                        resolvedLocalDns?.let { DnsResolver(host = it, port = 53) }
+                    } else {
+                        val parts = entry.split(":")
+                        DnsResolver(host = parts[0], port = parts.getOrNull(1)?.toIntOrNull() ?: 53)
+                    }
+                }
+            }
         }
 
     /**

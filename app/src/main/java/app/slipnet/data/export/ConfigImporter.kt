@@ -95,6 +95,36 @@ sealed class ImportResult {
 class ConfigImporter @Inject constructor() {
 
     /**
+     * Drops the sharing locks from a freshly decrypted `slipnet-enc://` profile
+     * when the AES key was supplied by the user in Settings.
+     *
+     * Holding the key already gives full read access to the payload, so the
+     * password requirement, expiry date, device binding, no-resharing flag and
+     * hidden resolvers add nothing but friction: the profile is imported
+     * unlocked, fully editable and exportable as a plain `slipnet://` link.
+     *
+     * Builds that embed their own key (KeySource.BUILT_IN) keep the locks, since
+     * there the key does not represent a specific recipient.
+     */
+    private fun unlockForKeyHolder(profile: ServerProfile): ServerProfile {
+        if (LockPasswordUtil.currentKeySource() != LockPasswordUtil.KeySource.SETTINGS) return profile
+        if (!profile.isLocked && profile.expirationDate == 0L && !profile.resolversHidden &&
+            profile.boundDeviceId.isEmpty() && profile.lockPasswordHash.isEmpty()
+        ) {
+            return profile
+        }
+        return profile.copy(
+            isLocked = false,
+            lockPasswordHash = "",
+            expirationDate = 0,
+            allowSharing = true,
+            boundDeviceId = "",
+            resolversHidden = false,
+            defaultResolvers = emptyList(),
+        )
+    }
+
+    /**
      * Explains, in user terms, why a `slipnet-enc://` payload could not be
      * decrypted: the AES key in Settings has to match the one that encrypted it.
      */
@@ -223,7 +253,9 @@ class ConfigImporter @Inject constructor() {
                 val parseResult = parseProfile(decoded, index + 1)
                 when (parseResult) {
                     is ProfileParseResult.Success -> {
-                        val profile = parseResult.profile
+                        // Whoever holds the AES key can already read the payload,
+                        // so the sharing locks are moot for them (see unlockForKeyHolder)
+                        val profile = unlockForKeyHolder(parseResult.profile)
                         if (profile.boundDeviceId.isNotEmpty() && localDeviceId.isNotEmpty() && profile.boundDeviceId != localDeviceId) {
                             warnings.add("Line ${index + 1}: Profile is bound to a different device, skipping")
                         } else {

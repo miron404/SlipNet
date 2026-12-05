@@ -95,6 +95,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import app.slipnet.data.local.datastore.DarkMode
+import app.slipnet.data.local.datastore.PreferencesDataStore
 import app.slipnet.data.local.datastore.DnsWorkerMode
 import app.slipnet.data.local.datastore.DomainRoutingMode
 import app.slipnet.data.local.datastore.SplitTunnelingMode
@@ -1294,7 +1295,13 @@ fun SettingsScreen(
         val entries = resolverText.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
         val resolverCount = entries.size
         val tooMany = resolverCount > 10
-        val invalidEntries = entries.filter { !ipPattern.matches(it) }
+        val usesLocalDns = entries.any { PreferencesDataStore.isLocalResolverEntry(it) }
+        val detectedLocalDns = remember(usesLocalDns) {
+            if (usesLocalDns) app.slipnet.util.SystemDns.currentIpv4(context) else null
+        }
+        val invalidEntries = entries.filter {
+            !ipPattern.matches(it) && !PreferencesDataStore.isLocalResolverEntry(it)
+        }
         val hasInvalid = invalidEntries.isNotEmpty()
         AlertDialog(
             onDismissRequest = { showGlobalResolverDialog = false },
@@ -1305,11 +1312,19 @@ fun SettingsScreen(
                         "Enter DNS resolver IPs, one per line or comma-separated (max 10). These override the resolvers in all DNS tunnel profiles and are used to resolve SSH hostnames.",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    Text(
+                        "Use \"local\" to keep this device's current DNS server (detected: " +
+                            (detectedLocalDns ?: "not available right now") +
+                            "). It is re-detected on every connect, which helps when only the " +
+                            "operator's resolver can reach the tunnel.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     OutlinedTextField(
                         value = resolverText,
                         onValueChange = { resolverText = it },
                         modifier = Modifier.fillMaxWidth().height(120.dp),
-                        placeholder = { Text("e.g. 8.8.8.8, 1.1.1.1") },
+                        placeholder = { Text("e.g. 8.8.8.8, 1.1.1.1 or local") },
                         singleLine = false,
                         maxLines = 8,
                         isError = tooMany || hasInvalid
@@ -1338,8 +1353,11 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        // Normalize: strip ports, clean up separators
-                        val cleaned = entries.joinToString(", ") { it.split(":").first() }
+                        // Normalize: strip ports, clean up separators ("local" kept as-is)
+                        val cleaned = entries.joinToString(", ") {
+                            if (PreferencesDataStore.isLocalResolverEntry(it)) PreferencesDataStore.LOCAL_RESOLVER_TOKEN
+                            else it.split(":").first()
+                        }
                         viewModel.setGlobalResolverList(cleaned)
                         showGlobalResolverDialog = false
                     },

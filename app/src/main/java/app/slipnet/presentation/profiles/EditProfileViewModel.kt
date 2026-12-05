@@ -18,6 +18,7 @@ import app.slipnet.domain.usecase.GetProfileByIdUseCase
 import app.slipnet.domain.usecase.SaveProfileUseCase
 import app.slipnet.domain.usecase.SetActiveProfileUseCase
 import app.slipnet.util.LockPasswordUtil
+import app.slipnet.util.SystemDns
 import app.slipnet.service.VpnConnectionManager
 import app.slipnet.tunnel.DOH_SERVERS
 import app.slipnet.tunnel.DohBridge
@@ -1319,15 +1320,8 @@ class EditProfileViewModel @Inject constructor(
         }
     }
 
-    private fun getSystemDnsServer(): String? {
-        val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = connectivityManager.activeNetwork ?: return null
-        val linkProperties = connectivityManager.getLinkProperties(network) ?: return null
-        // Pick the first IPv4 DNS server — IPv6 resolvers are not supported
-        return linkProperties.dnsServers
-            .firstOrNull { it is java.net.Inet4Address }
-            ?.hostAddress
-    }
+    // Pick the first IPv4 DNS server — IPv6 resolvers are not supported
+    private fun getSystemDnsServer(): String? = SystemDns.currentIpv4(context)
 
 
     fun save() {
