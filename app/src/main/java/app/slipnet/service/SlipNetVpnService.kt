@@ -75,6 +75,7 @@ class SlipNetVpnService : VpnService() {
         private const val VPN_ADDRESS = "10.255.255.1"
         private const val VPN_ROUTE = "0.0.0.0"
         private const val DEFAULT_DNS = "8.8.8.8"
+        private const val VPN_DNS_ADDRESS = "198.18.0.1"
         private const val WAKELOCK_TIMEOUT_MS = 10 * 60 * 1000L  // 10 minutes (Chinese OEM ROMs kill indefinite WakeLocks)
         private const val WAKELOCK_RENEW_INTERVAL_MS = 9 * 60 * 1000L  // renew 1 min before expiry
         private const val HEALTH_CHECK_INTERVAL_MS = 15000L
@@ -485,9 +486,8 @@ class SlipNetVpnService : VpnService() {
                 val globalResolverOverride: List<app.slipnet.domain.model.DnsResolver>? =
                     preferencesDataStore.parsedGlobalResolvers().takeIf { it.isNotEmpty() }
 
-                val effectiveResolverHost = globalResolverOverride?.firstOrNull()?.host
-                    ?: profile.resolvers.firstOrNull()?.host
-                val dnsServer = resolveToIp(effectiveResolverHost)
+                val dnsServer = if (globalResolverOverride != null) VPN_DNS_ADDRESS
+                    else resolveToIp(profile.resolvers.firstOrNull()?.host)
                 // Remote DNS: the DNS servers used on the remote side of the tunnel
                 var remoteDns = preferencesDataStore.getEffectiveRemoteDns().first()
                 var remoteDnsFallback = preferencesDataStore.getEffectiveRemoteDnsFallback().first()
@@ -728,7 +728,8 @@ class SlipNetVpnService : VpnService() {
         val proxyHost = preferencesDataStore.proxyListenAddress.first()
         val chainSize = profiles.size
         val globalResolvers = preferencesDataStore.parsedGlobalResolvers()
-        val dnsServer = resolveToIp(globalResolvers.firstOrNull()?.host ?: profiles.first().resolvers.firstOrNull()?.host)
+        val dnsServer = if (globalResolvers.isNotEmpty()) VPN_DNS_ADDRESS
+            else resolveToIp(profiles.first().resolvers.firstOrNull()?.host)
         var remoteDns = preferencesDataStore.getEffectiveRemoteDns().first()
         var remoteDnsFallback = preferencesDataStore.getEffectiveRemoteDnsFallback().first()
 
@@ -1151,7 +1152,7 @@ class SlipNetVpnService : VpnService() {
                 } else {
                     withContext(Dispatchers.IO) {
                         sshInstance.startDirect(
-                            tunnelHost = profile.domain,
+                            tunnelHost = resolveSshProfile(profile, preferencesDataStore.parsedGlobalResolvers()).domain,
                             tunnelPort = profile.sshPort,
                             sshUsername = profile.sshUsername,
                             sshPassword = profile.sshPassword,
@@ -5296,7 +5297,11 @@ class SlipNetVpnService : VpnService() {
         resolvers: List<app.slipnet.domain.model.DnsResolver>
     ): app.slipnet.domain.model.ServerProfile = withContext(Dispatchers.IO) {
         if (resolvers.isEmpty()) profile
-        else profile.copy(domain = VpnRepositoryImpl.resolveHost(profile.domain, resolvers))
+        else {
+            val host = VpnRepositoryImpl.resolveHost(profile.domain, resolvers)
+            check(DomainRouter.isIpAddress(host)) { "Global DNS resolvers could not resolve the SSH host" }
+            profile.copy(domain = host)
+        }
     }
 
     /**

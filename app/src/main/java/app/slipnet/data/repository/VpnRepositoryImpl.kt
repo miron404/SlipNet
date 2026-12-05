@@ -768,7 +768,8 @@ class VpnRepositoryImpl @Inject constructor(
             listenHost = proxyHost,
             localAuthUsername = localAuthUser,
             localAuthPassword = localAuthPass,
-            upstreamSocksAddr = upstreamSocksAddr
+            upstreamSocksAddr = upstreamSocksAddr,
+            resolvers = preferencesDataStore.parsedGlobalResolvers()
         )
 
         if (result.isSuccess) {

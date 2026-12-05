@@ -1274,7 +1274,7 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Enter up to 10 IP addresses, with optional ports. Separate them with commas or newlines. DNS tunnels use this list on the next connection.",
+                        "Enter up to 10 IP addresses, with optional ports. Separate them with commas or newlines. DNS tunnels and DNS-only profiles use this list for plain DNS on the next connection.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedTextField(
