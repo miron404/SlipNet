@@ -155,7 +155,7 @@ jobs:
             echo "APK contains ABIs other than ${ANDROID_ABI}"; exit 1
           fi
 
-      - name: Check signature (expected: unsigned)
+      - name: Check signature (expected to be unsigned)
         run: |
           apk=$(ls release-apks/*.apk)
           APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
