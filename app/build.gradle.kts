@@ -109,11 +109,6 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Only build the requested ABIs (defaults to all of them)
-        ndk {
-            abiFilters.clear()
-            abiFilters.addAll(supportedAbis)
-        }
     }
 
     flavorDimensions += "edition"
