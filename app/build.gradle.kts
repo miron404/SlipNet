@@ -47,7 +47,27 @@ val configEncryptionKey = localProperties.getProperty("CONFIG_ENCRYPTION_KEY", "
 // OpenSSL configuration
 val opensslVersion = "3.0.15"
 val opensslBaseDir = file("${System.getenv("HOME")}/android-openssl/android-ssl")
-val supportedAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+
+// ABIs to build. Override with: ./gradlew assembleFullRelease -Pslipnet.abis=arm64-v8a
+// (comma separated, e.g. -Pslipnet.abis=arm64-v8a,armeabi-v7a)
+val requestedAbis: List<String>? = (project.findProperty("slipnet.abis") as String?)
+    ?.split(',')
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+
+val supportedAbis = if (requestedAbis.isNullOrEmpty()) {
+    listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+} else {
+    requestedAbis
+}
+
+// Android ABI -> Rust target name understood by rust-android-gradle
+val rustTargetsByAbi = mapOf(
+    "arm64-v8a" to "arm64",
+    "armeabi-v7a" to "arm",
+    "x86" to "x86",
+    "x86_64" to "x86_64",
+)
 
 // Check if OpenSSL is available for all ABIs
 fun isOpenSslAvailable(): Boolean {
@@ -89,6 +109,11 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        // Only build the requested ABIs (defaults to all of them)
+        ndk {
+            abiFilters.clear()
+            abiFilters.addAll(supportedAbis)
+        }
     }
 
     flavorDimensions += "edition"
@@ -112,7 +137,11 @@ android {
             isShrinkResources = true
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("release")
+            // Sign only when a keystore is configured (keystore.properties).
+            // Without it the release APK is built unsigned.
+            if (keystorePropertiesFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -134,8 +163,9 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64")
-            isUniversalApk = true
+            include(*supportedAbis.toTypedArray())
+            // A universal APK only makes sense with more than one ABI
+            isUniversalApk = supportedAbis.size > 1
         }
     }
 
@@ -309,7 +339,7 @@ cargo {
     rustcCommand = "$cargoBin/rustc"
     module = "src/main/rust/slipstream-rust"
     libname = "slipstream"
-    targets = listOf("arm", "arm64", "x86_64")
+    targets = supportedAbis.mapNotNull { rustTargetsByAbi[it] }.distinct()
     profile = cargoProfile
     rustupChannel = "stable"
     extraCargoBuildArguments = listOf(

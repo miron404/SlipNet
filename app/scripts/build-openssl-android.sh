@@ -103,11 +103,16 @@ build_openssl() {
     echo "OpenSSL for $ABI installed to $OUTPUT"
 }
 
-# Build for each ABI
-build_openssl "arm64-v8a" "android-arm64" "aarch64"
-build_openssl "armeabi-v7a" "android-arm" "arm"
-build_openssl "x86_64" "android-x86_64" "x86_64"
-build_openssl "x86" "android-x86" "x86"
+# Build for each ABI (override with ABIS="arm64-v8a")
+for ABI in ${ABIS:-arm64-v8a armeabi-v7a x86_64 x86}; do
+    case "$ABI" in
+        arm64-v8a)   build_openssl "arm64-v8a"   "android-arm64"  "aarch64" ;;
+        armeabi-v7a) build_openssl "armeabi-v7a" "android-arm"    "arm" ;;
+        x86_64)      build_openssl "x86_64"      "android-x86_64" "x86_64" ;;
+        x86)         build_openssl "x86"         "android-x86"    "x86" ;;
+        *) echo "Unknown ABI: $ABI"; exit 1 ;;
+    esac
+done
 
 # Cleanup
 cd /
