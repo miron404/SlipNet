@@ -1,16 +1,12 @@
 # SlipNet
 
-> **SlipNet is NOT available on any app store.** Any version you find on Google Play, the Apple App Store, or any other marketplace is **not published by us** and may be outdated, modified, or unsafe. The only official sources are this GitHub repository and our [Telegram channel](https://t.me/SlipNet_app).
+An independent fork of [SlipNet](https://github.com/anonvector/SlipNet). Android releases package the Lite edition and install alongside upstream SlipNet.
 
 > Copyright (C) 2026 Anonvector
 
 
 <p align="center">
   <img src="imgs/icon.png" alt="SlipNet Logo" width="200">
-</p>
-
-<p align="center">
-  <a href="https://oosmetrics.com/repo/anonvector/SlipNet"><img src="https://api.oosmetrics.com/api/v1/badge/achievement/c36a7332-cc55-4dfc-8b48-49678a659abe.svg" alt="oosmetrics"></a>
 </p>
 
 A fast, modern VPN client featuring DNS tunneling with support for multiple protocols. Available as an Android app (Jetpack Compose + Kotlin) and a cross-platform CLI client (Go).
@@ -25,22 +21,16 @@ Full step-by-step user guide (installation, profiles, scanner, troubleshooting, 
 - [فارسی (PDF)](docs/SlipNet_User_Guide_FA.pdf)
 - [Markdown source (EN + FA)](docs/USER_GUIDE.md)
 
-## Donations
+## Fork settings
 
-If you want to support development:
-
-- **BEP-20 / ERC-20 / Arbitrum**: `0xd4140058389572D50dC8716e768e687C050Dd5C9`
-- **Monero (XMR)**: `48wa9asF4AdZCq8KvPqBmqN3s98XFQ2MG7pL8MY6hAc6ZXBd8D61LArebdmAwCk5jBBbR2BuiHkSraEYFhx5AdDqLxDB4GU`
-
-## Community
-
-Join our Telegram channel for updates, support, and discussions:
-
-[![Telegram](https://img.shields.io/badge/Telegram-@SlipNet__app-blue?logo=telegram)](https://t.me/SlipNet_app)
+- **Settings → DNS → Global resolver override** uses your list for DNS tunnel connections, including chains and reconnects. Separate entries with commas or newlines. For example, enter `192.168.1.1:53, 1.1.1.1:53, 9.9.9.9:53`. An omitted port defaults to 53. Use brackets around IPv6 addresses with an explicit port. While enabled, the override replaces profile resolver lists, profile DNS tunnel DoH/DoT settings, and automatic resolver discovery or pooling. Disabling it restores the saved settings. Standalone DoH profiles still use their HTTPS endpoint. Remote DNS inside the tunnel has its own setting.
+- **Settings → Config encryption → Set config key** accepts a 64-digit hexadecimal AES-256 key. For a new key, use `openssl rand -hex 32`. Android protects the saved key using Android Keystore. Saving the key enables **Auto-decrypt configs**. A matching `slipnet-enc://` link imports as an editable profile that you can export as a link or QR code. You can also use your key to create encrypted profile links. Password-encrypted `slipnet-bundle-enc://` files use their own password.
+- **Config compatibility.** Expiration dates and device binding are ignored on import. Existing encrypted links still require the exact key that encrypted them. Export with the upstream app first if you only have the upstream app's profiles and cannot decrypt their encrypted links with your own key.
+- **Privacy.** The app omits background update checks and third-party HTTP probe defaults. HTTP verification uses a test URL you provide in DNS Scanner settings. DNS and tunnel requests still go to their configured servers. Debug logging is opt-in and local.
 
 ## Tunnel Types
 
-SlipNet supports multiple tunnel types with optional SSH chaining:
+SlipNet supports multiple tunnel types with optional SSH chaining. Tor and NaiveProxy require a separately built Full edition.
 
 | Tunnel Type | Protocol | Description |
 |-------------|----------|-------------|
@@ -121,9 +111,8 @@ By default `soar-server` only lets streams reach public addresses on ports 80 an
 ### Android App
 - Android 7.0 (API 24) or higher
 - Android Studio Hedgehog (2023.1.1) or later
-- JDK 17
-- Rust toolchain (for building the native library)
-- Android NDK 29
+- JDK 21, Android SDK 36, Build Tools 35.0.0, NDK 29.0.14206865
+- Rust stable with the three Android targets, Go 1.27.3, make, CMake, Perl, and Python 3
 
 ### CLI Client
 - Go 1.27+ (auto-downloaded via GOTOOLCHAIN if needed)
@@ -131,51 +120,24 @@ By default `soar-server` only lets streams reach public addresses on ports 80 an
 
 ## Building (Android)
 
-### Prerequisites
+```bash
+git clone --recurse-submodules https://github.com/miron404/SlipNet.git
+cd SlipNet
+sdkmanager --install 'platforms;android-36' 'build-tools;35.0.0' 'ndk;29.0.14206865'
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+(
+  cd gomobile-build
+  mobile_version=$(go list -m -f '{{.Version}}' golang.org/x/mobile)
+  go install "golang.org/x/mobile/cmd/gomobile@$mobile_version" "golang.org/x/mobile/cmd/gobind@$mobile_version"
+  export PATH="$(go env GOPATH)/bin:$PATH"
+  make build-lite
+)
+./gradlew :app:setupOpenSsl :app:assembleLiteDebug
+```
 
-1. **Install Rust**
-   ```bash
-   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-   ```
+Set `ANDROID_HOME` to your SDK directory before running these commands. On first build, Gradle applies the checked-in patch to the Slipstream submodule to remove its native key generator. The Android workflow produces signed debug APKs for pull requests, pushes to `main`, and manual builds. Download the universal or ABI-specific APK from the `slipnet-apks` artifact. Tags starting with `v` publish signed releases using the fork's optional release configuration, with GitHub secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`. These are APK signing credentials. Config encryption keys are entered at runtime.
 
-2. **Add Android targets**
-   ```bash
-   rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
-   ```
-
-3. **Set up OpenSSL for Android**
-
-   OpenSSL will be automatically downloaded when you build for the first time. You can also set it up manually:
-   ```bash
-   ./gradlew setupOpenSsl
-   ```
-
-   This will download pre-built OpenSSL libraries or build from source if the download fails. OpenSSL files will be installed to `~/android-openssl/android-ssl/`.
-
-   To verify your OpenSSL setup:
-   ```bash
-   ./gradlew verifyOpenSsl
-   ```
-
-### Build Steps
-
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/anonvector/SlipNet.git
-   cd SlipNet
-   ```
-
-2. **Initialize submodules**
-   ```bash
-   git submodule update --init --recursive
-   ```
-
-3. **Build the project**
-   ```bash
-   ./gradlew assembleDebug
-   ```
-
-   Or open the project in Android Studio and build from there.
+Full is a local build option for developers who supply their own Tor, Lyrebird and NaiveProxy builds in `app/src/full/jniLibs/<abi>/` and run `make build-full` in `gomobile-build`. `tools/build-tor.sh` builds Tor from source.
 
 ## CLI Client
 
@@ -428,12 +390,14 @@ Running `./slipnet` with no arguments launches an interactive menu with all mode
 ### Building CLI from Source
 
 ```bash
-git clone https://github.com/anonvector/SlipNet.git
+git clone https://github.com/miron404/SlipNet.git
 cd SlipNet
 git submodule update --init --recursive
 cd cli
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o slipnet .
+make build
 ```
+
+For `slipnet-enc://` links, supply your 64-digit key using the `SLIPNET_CONFIG_KEY` environment variable when running the CLI.
 
 Cross-compile for other platforms:
 

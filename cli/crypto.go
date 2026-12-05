@@ -3,7 +3,10 @@ package main
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"encoding/hex"
 	"fmt"
+	"os"
+	"strings"
 )
 
 const (
@@ -15,14 +18,18 @@ const (
 // decryptConfig decrypts an AES-256-GCM encrypted config blob.
 // Format: [version(1)][iv(12)][ciphertext+tag(variable)]
 func decryptConfig(data []byte) (string, error) {
-	key := configKeyBytes()
-	if key == nil {
-		return "", fmt.Errorf("encrypted configs not supported in this build (no config key)")
+	keyHex := strings.TrimSpace(os.Getenv("SLIPNET_CONFIG_KEY"))
+	if keyHex == "" {
+		return "", fmt.Errorf("set SLIPNET_CONFIG_KEY at runtime to import encrypted configs")
 	}
-
-	if len(key) != 32 {
-		return "", fmt.Errorf("invalid config key")
+	if len(keyHex) != 64 {
+		return "", fmt.Errorf("SLIPNET_CONFIG_KEY must contain 64 hex digits")
 	}
+	key, err := hex.DecodeString(keyHex)
+	if err != nil {
+		return "", fmt.Errorf("SLIPNET_CONFIG_KEY must contain 64 hex digits")
+	}
+	defer clear(key)
 
 	if len(data) == 0 || data[0] != encFormatVersion {
 		return "", fmt.Errorf("unsupported encrypted format version")

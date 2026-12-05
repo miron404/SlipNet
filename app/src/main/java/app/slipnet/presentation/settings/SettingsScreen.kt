@@ -6,7 +6,6 @@ import android.os.PowerManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.material3.CircularProgressIndicator
 import android.provider.Settings
 import app.slipnet.BuildConfig
 import app.slipnet.presentation.common.components.AboutDialogContent
@@ -120,13 +119,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import app.slipnet.domain.model.GlobalResolvers
+import app.slipnet.util.LockPasswordUtil
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import kotlin.math.roundToInt
@@ -151,6 +152,7 @@ fun SettingsScreen(
     var showAboutDialog by remember { mutableStateOf(false) }
     var showRemoteDnsDialog by remember { mutableStateOf(false) }
     var showGlobalResolverDialog by remember { mutableStateOf(false) }
+    var showConfigKeyDialog by remember { mutableStateOf(false) }
     var showDnsPoolDialog by remember { mutableStateOf(false) }
     var showMtuDialog by remember { mutableStateOf(false) }
     var showBandwidthLimitDialog by remember { mutableStateOf(false) }
@@ -461,6 +463,26 @@ fun SettingsScreen(
                 }
             }
 
+            SettingsSection(title = "Config encryption") {
+                SwitchSettingItem(
+                    icon = Icons.Default.Lock,
+                    title = "Auto-decrypt configs",
+                    description = "Import encrypted links as editable and exportable profiles",
+                    checked = uiState.autoDecryptConfigs,
+                    onCheckedChange = {
+                        if (uiState.hasConfigKey) viewModel.setAutoDecryptConfigs(it)
+                        else showConfigKeyDialog = true
+                    }
+                )
+                ClickableSettingItem(
+                    icon = Icons.Default.Edit,
+                    title = if (uiState.hasConfigKey) "Replace config key" else "Set config key",
+                    description = if (uiState.hasConfigKey) "Stored on this device" else "64 hexadecimal digits",
+                    onClick = { showConfigKeyDialog = true }
+                )
+                uiState.configKeyError?.let { error -> InfoNoticeRow(text = error) }
+            }
+
             // DNS Settings
             SettingsSection(
                 title = "DNS",
@@ -478,7 +500,7 @@ fun SettingsScreen(
                     icon = Icons.Default.AltRoute,
                     title = "Global resolver override",
                     description = if (uiState.globalResolverEnabled) {
-                        uiState.globalResolverList.ifBlank { "No IPs set — tap Edit IPs below" }
+                        uiState.globalResolverList.ifBlank { "No IPs set — tap Edit resolvers below" }
                     } else {
                         "Force a fixed resolver list across all profiles"
                     },
@@ -488,7 +510,7 @@ fun SettingsScreen(
                 if (uiState.globalResolverEnabled) {
                     IndentedSettingItem(
                         icon = Icons.Default.Edit,
-                        title = "Edit IPs",
+                        title = "Edit resolvers",
                         description = uiState.globalResolverList.ifBlank { "Tap to set resolver IPs" },
                         onClick = { showGlobalResolverDialog = true }
                     )
@@ -810,39 +832,7 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Device ID
-            val deviceId = remember {
-                app.slipnet.util.DeviceIdUtil.getScrambledDeviceId(context)
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = "Device ID: $deviceId",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                IconButton(
-                    onClick = {
-                        val clipboardManager = context.getSystemService(android.content.ClipboardManager::class.java)
-                        clipboardManager?.setPrimaryClip(android.content.ClipData.newPlainText("Device ID", deviceId))
-                    },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        Icons.Default.ContentCopy,
-                        contentDescription = "Copy device ID",
-                        modifier = Modifier.size(14.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // App Info + Check for updates
+            // App version
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -852,40 +842,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                when (uiState.updateCheckResult) {
-                    UpdateCheckResult.CHECKING -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Text(
-                                text = "Checking...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    UpdateCheckResult.UP_TO_DATE -> {
-                        Text(
-                            text = "You're up to date",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    else -> {
-                        TextButton(onClick = { viewModel.checkForUpdate() }) {
-                            Text(
-                                text = "Check for updates",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-                }
+
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -1263,14 +1220,53 @@ fun SettingsScreen(
         )
     }
 
+    if (showConfigKeyDialog) {
+        var key by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showConfigKeyDialog = false },
+            title = { Text("Config key") },
+            text = {
+                OutlinedTextField(
+                    value = key,
+                    onValueChange = { key = it },
+                    label = { Text("AES-256 key (64 hex digits)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    visualTransformation = PasswordVisualTransformation()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = LockPasswordUtil.isValidConfigKey(key),
+                    onClick = {
+                        viewModel.saveConfigKey(key)
+                        key = ""
+                        showConfigKeyDialog = false
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                Row {
+                    if (uiState.hasConfigKey) {
+                        TextButton(onClick = {
+                            viewModel.clearConfigKey()
+                            showConfigKeyDialog = false
+                        }) { Text("Remove key") }
+                    }
+                    TextButton(onClick = { showConfigKeyDialog = false }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
     // Global Resolver Override Dialog
     if (showGlobalResolverDialog) {
         var resolverText by remember { mutableStateOf(uiState.globalResolverList) }
-        val ipPattern = remember { Regex("""^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?$""") }
-        val entries = resolverText.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
+        val entries = GlobalResolvers.entries(resolverText)
         val resolverCount = entries.size
-        val tooMany = resolverCount > 10
-        val invalidEntries = entries.filter { !ipPattern.matches(it) }
+        val tooMany = resolverCount > GlobalResolvers.MAX_ENTRIES
+        val invalidEntries = entries.filter { GlobalResolvers.parseEntry(it) == null }
         val hasInvalid = invalidEntries.isNotEmpty()
         AlertDialog(
             onDismissRequest = { showGlobalResolverDialog = false },
@@ -1278,14 +1274,14 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Enter DNS resolver IPs, one per line or comma-separated (max 10). These override the resolvers in all DNS tunnel profiles and are used to resolve SSH hostnames.",
+                        "Enter up to 10 IP addresses, with optional ports. Separate them with commas or newlines. DNS tunnels use this list on the next connection.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedTextField(
                         value = resolverText,
                         onValueChange = { resolverText = it },
                         modifier = Modifier.fillMaxWidth().height(120.dp),
-                        placeholder = { Text("e.g. 8.8.8.8, 1.1.1.1") },
+                        placeholder = { Text("192.168.1.1, 1.1.1.1:53, 9.9.9.9:53") },
                         singleLine = false,
                         maxLines = 8,
                         isError = tooMany || hasInvalid
@@ -1298,7 +1294,7 @@ fun SettingsScreen(
                         )
                     } else if (hasInvalid) {
                         Text(
-                            "Invalid IP: ${invalidEntries.first()}",
+                            "Invalid address or port: ${invalidEntries.first()}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
                         )
@@ -1314,9 +1310,7 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        // Normalize: strip ports, clean up separators
-                        val cleaned = entries.joinToString(", ") { it.split(":").first() }
-                        viewModel.setGlobalResolverList(cleaned)
+                        viewModel.setGlobalResolverList(entries.joinToString(", "))
                         showGlobalResolverDialog = false
                     },
                     enabled = !tooMany && !hasInvalid && resolverCount > 0
@@ -1440,37 +1434,7 @@ fun SettingsScreen(
         )
     }
 
-    // Update available dialog
-    if (uiState.updateCheckResult == UpdateCheckResult.UPDATE_AVAILABLE) {
-        val update = viewModel.availableUpdate
-        if (update != null) {
-            val context = LocalContext.current
-            AlertDialog(
-                onDismissRequest = { viewModel.clearUpdateCheck() },
-                title = { Text("Update Available") },
-                text = {
-                    Text("Version ${update.versionName} is available. You are on ${BuildConfig.VERSION_NAME}.")
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        viewModel.clearUpdateCheck()
-                        val intent = android.content.Intent(
-                            android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse(update.downloadUrl)
-                        )
-                        context.startActivity(intent)
-                    }) {
-                        Text("Download")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { viewModel.clearUpdateCheck() }) {
-                        Text("Later")
-                    }
-                }
-            )
-        }
-    }
+
 }
 
 @Composable

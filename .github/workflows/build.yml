@@ -1,162 +1,131 @@
 name: APK Build
 
 on:
+  pull_request:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
-env:
-  OPENSSL_VERSION: "3.0.15"
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: '29.0.14206865'
+      BUILD_TOOLS_VERSION: '35.0.0'
+      SLIPNET_OPENSSL_DIR: ${{ github.workspace }}/android-openssl
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           submodules: recursive
-          token: ${{ secrets.SUBMODULE_TOKEN }}
+          persist-credentials: false
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           java-version: '21'
-          distribution: 'jetbrains'
+          distribution: temurin
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v3
         with:
-          # The default also installs the legacy "tools" package, which
-          # current sdkmanager no longer finds
-          packages: 'platform-tools'
+          packages: platform-tools
 
-      - name: Install Android NDK
-        run: |
-          sdkmanager --install "ndk;29.0.14206865"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> $GITHUB_ENV
-
-      - name: Cache Rust/Cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo
-            ~/.rustup
-            app/src/main/rust/slipstream-rust/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+      - name: Install Android build tools
+        run: sdkmanager --install "platforms;android-36" "build-tools;$BUILD_TOOLS_VERSION" "ndk;$NDK_VERSION"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
-
-      - name: Cache OpenSSL
-        id: cache-openssl
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
+        id: openssl
         with:
-          path: ~/android-openssl
-          key: openssl-android-${{ env.OPENSSL_VERSION }}
+          path: ${{ env.SLIPNET_OPENSSL_DIR }}
+          key: openssl-${{ runner.os }}-${{ runner.arch }}-${{ env.NDK_VERSION }}-${{ hashFiles('app/scripts/build-openssl-android.sh') }}
 
-      - name: Build OpenSSL for Android
-        if: steps.cache-openssl.outputs.cache-hit != 'true'
+      - name: Build OpenSSL from source
+        if: steps.openssl.outputs.cache-hit != 'true'
         run: |
-          chmod +x app/scripts/build-openssl-android.sh
-          OUTPUT_DIR=$HOME/android-openssl/android-ssl \
-          OPENSSL_VERSION=${{ env.OPENSSL_VERSION }} \
-          ./app/scripts/build-openssl-android.sh
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION" \
+          OUTPUT_DIR="$SLIPNET_OPENSSL_DIR" bash app/scripts/build-openssl-android.sh
 
-      - name: Verify OpenSSL installation
-        run: |
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            for lib in libssl.a libcrypto.a; do
-              test -f ~/android-openssl/android-ssl/$abi/lib/$lib || { echo "Missing $abi/lib/$lib"; exit 1; }
-            done
-          done
-          echo "OpenSSL verification passed"
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@v5
         with:
           go-version-file: gomobile-build/go.mod
           cache-dependency-path: gomobile-build/go.sum
 
-      - name: Install gomobile
-        run: go install golang.org/x/mobile/cmd/gomobile@latest && gomobile init
-
-      - name: Build Go mobile libraries
+      - name: Build Android Go library from source
         working-directory: gomobile-build
-        run: make build
+        run: |
+          go telemetry off
+          mobile_version=$(go list -m -f '{{.Version}}' golang.org/x/mobile)
+          go install "golang.org/x/mobile/cmd/gomobile@$mobile_version" "golang.org/x/mobile/cmd/gobind@$mobile_version"
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          make build-lite
 
-      - name: Cache Gradle packages
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-
+      - uses: gradle/actions/setup-gradle@v4
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Decode Keystore
+      - name: Configure release signing
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > slipnet-release.keystore
-            echo "KEYSTORE_DECODED=true" >> $GITHUB_ENV
-          fi
-
-      - name: Create keystore.properties
-        if: env.KEYSTORE_DECODED == 'true'
-        env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          cat > keystore.properties <<EOF
-          storeFile=../slipnet-release.keystore
-          storePassword=$KEYSTORE_PASSWORD
-          keyAlias=$KEY_ALIAS
-          keyPassword=$KEY_PASSWORD
-          EOF
-          # Strip leading whitespace from heredoc indentation
-          sed -i 's/^[[:space:]]*//' keystore.properties
+          : "${KEYSTORE_BASE64:?Missing Android release signing keystore}"
+          : "${KEYSTORE_PASSWORD:?Missing Android release store password}"
+          : "${KEY_ALIAS:?Missing Android release key alias}"
+          : "${KEY_PASSWORD:?Missing Android release key password}"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/slipnet.keystore"
+          export SLIPNET_KEYSTORE_PATH="$RUNNER_TEMP/slipnet.keystore"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
 
-      - name: Set up local.properties
+          keys = {
+              "storeFile": "SLIPNET_KEYSTORE_PATH",
+              "storePassword": "KEYSTORE_PASSWORD",
+              "keyAlias": "KEY_ALIAS",
+              "keyPassword": "KEY_PASSWORD",
+          }
+          with Path("keystore.properties").open("w", encoding="ascii") as props:
+              for name, env in keys.items():
+                  value = os.environ[env].encode("utf-16-be")
+                  escaped = "".join("\\u" + value[i:i+2].hex() for i in range(0, len(value), 2))
+                  props.write(f"{name}={escaped}\n")
+          PY
+
+      - name: Build and verify APKs
         env:
-          CONFIG_ENCRYPTION_KEY: ${{ secrets.CONFIG_ENCRYPTION_KEY }}
+          RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: |
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
-          echo "CONFIG_ENCRYPTION_KEY=$CONFIG_ENCRYPTION_KEY" >> local.properties
+          if [[ "$RELEASE" == true ]]; then
+            ./gradlew --no-daemon :app:assembleLiteRelease
+            build_type=release
+          else
+            ./gradlew --no-daemon -PCARGO_PROFILE=release :app:testLiteDebugUnitTest :app:assembleLiteDebug
+            build_type=debug
+          fi
+          output_dir="app/build/outputs/apk/lite/$build_type"
+          mkdir apk-artifacts
+          for abi in universal arm64-v8a armeabi-v7a x86_64; do
+            apks=("$output_dir"/SlipNet-*-lite-"$build_type"-"$abi".apk)
+            [[ ${#apks[@]} -eq 1 && -f "${apks[0]}" ]]
+            "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" verify "${apks[0]}"
+            cp "${apks[0]}" apk-artifacts/
+          done
 
-      - name: Build Full Release APK
-        run: ./gradlew assembleFullRelease --no-daemon
-
-      - name: Build Lite Release APK
-        run: ./gradlew assembleLiteRelease --no-daemon
-
-      - name: Collect release APKs
-        run: |
-          mkdir -p release-apks
-          cp app/build/outputs/apk/full/release/SlipNet-*-full-*.apk release-apks/ 2>/dev/null || true
-          cp app/build/outputs/apk/lite/release/SlipNet-*-lite-*.apk release-apks/ 2>/dev/null || true
-
-      - name: Upload Release APKs
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: app-release
-          path: release-apks/*.apk
-          retention-days: 5
+          name: slipnet-apks
+          path: apk-artifacts/*.apk
+          if-no-files-found: error
 
   release:
     needs: build
@@ -164,19 +133,15 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
-
     steps:
-      - name: Download Release APK
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: app-release
-          path: ./artifacts
+          name: slipnet-apks
+          path: artifacts
 
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v2
         with:
-          files: ./artifacts/*.apk
+          files: artifacts/*.apk
+          fail_on_unmatched_files: true
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref, 'beta') || contains(github.ref, 'alpha') || contains(github.ref, 'rc') }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'rc') }}

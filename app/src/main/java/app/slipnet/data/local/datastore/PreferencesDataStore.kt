@@ -1,6 +1,9 @@
 package app.slipnet.data.local.datastore
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -10,14 +13,21 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.slipnet.domain.model.DnsResolver
+import app.slipnet.domain.model.GlobalResolvers
+import app.slipnet.util.LockPasswordUtil
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -35,9 +45,6 @@ class PreferencesDataStore @Inject constructor(
         val ACTIVE_PROFILE_ID = longPreferencesKey("active_profile_id")
         val DARK_MODE = stringPreferencesKey("dark_mode")
         val DEBUG_LOGGING = booleanPreferencesKey("debug_logging")
-        val TOTAL_BYTES_SENT = longPreferencesKey("total_bytes_sent")
-        val TOTAL_BYTES_RECEIVED = longPreferencesKey("total_bytes_received")
-        val TOTAL_CONNECTION_TIME = longPreferencesKey("total_connection_time")
         val LAST_CONNECTED_PROFILE_ID = longPreferencesKey("last_connected_profile_id")
         // Proxy Settings Keys
         val PROXY_LISTEN_ADDRESS = stringPreferencesKey("proxy_listen_address")
@@ -88,6 +95,8 @@ class PreferencesDataStore @Inject constructor(
         val GEO_BYPASS_ENABLED = booleanPreferencesKey("geo_bypass_enabled")
         val GEO_BYPASS_COUNTRY = stringPreferencesKey("geo_bypass_country")
         // Global DNS Resolver Override
+        val CONFIG_KEY = stringPreferencesKey("local_config_key")
+        val AUTO_DECRYPT_CONFIGS = booleanPreferencesKey("auto_decrypt_configs")
         val GLOBAL_RESOLVER_ENABLED = booleanPreferencesKey("global_resolver_enabled")
         val GLOBAL_RESOLVER_LIST = stringPreferencesKey("global_resolver_list")
         // Global DNS Pool (shared candidate list scanned at connect time on
@@ -127,8 +136,6 @@ class PreferencesDataStore @Inject constructor(
         val SCANNER_SAMPLE_COUNT = intPreferencesKey("scanner_sample_count")
         val SCANNER_CUSTOM_RANGE = stringPreferencesKey("scanner_custom_range")
         // Update Checker Keys
-        val SKIPPED_UPDATE_VERSION = stringPreferencesKey("skipped_update_version")
-        val LAST_UPDATE_CHECK_TIME = longPreferencesKey("last_update_check_time")
         val SAVED_DNS_POOL_LABEL = stringPreferencesKey("saved_dns_pool_label")
     }
 
@@ -177,35 +184,6 @@ class PreferencesDataStore @Inject constructor(
     suspend fun setDebugLogging(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.DEBUG_LOGGING] = enabled
-        }
-    }
-
-    // Total statistics
-    val totalBytesSent: Flow<Long> = dataStore.data.map { prefs ->
-        prefs[Keys.TOTAL_BYTES_SENT] ?: 0L
-    }
-
-    val totalBytesReceived: Flow<Long> = dataStore.data.map { prefs ->
-        prefs[Keys.TOTAL_BYTES_RECEIVED] ?: 0L
-    }
-
-    val totalConnectionTime: Flow<Long> = dataStore.data.map { prefs ->
-        prefs[Keys.TOTAL_CONNECTION_TIME] ?: 0L
-    }
-
-    suspend fun updateTotalStats(bytesSent: Long, bytesReceived: Long, connectionTime: Long) {
-        dataStore.edit { prefs ->
-            prefs[Keys.TOTAL_BYTES_SENT] = (prefs[Keys.TOTAL_BYTES_SENT] ?: 0L) + bytesSent
-            prefs[Keys.TOTAL_BYTES_RECEIVED] = (prefs[Keys.TOTAL_BYTES_RECEIVED] ?: 0L) + bytesReceived
-            prefs[Keys.TOTAL_CONNECTION_TIME] = (prefs[Keys.TOTAL_CONNECTION_TIME] ?: 0L) + connectionTime
-        }
-    }
-
-    suspend fun resetTotalStats() {
-        dataStore.edit { prefs ->
-            prefs[Keys.TOTAL_BYTES_SENT] = 0L
-            prefs[Keys.TOTAL_BYTES_RECEIVED] = 0L
-            prefs[Keys.TOTAL_CONNECTION_TIME] = 0L
         }
     }
 
@@ -714,11 +692,78 @@ class PreferencesDataStore @Inject constructor(
     }
 
     companion object {
+        private const val CONFIG_KEY_ALIAS = "slipnet.profile-key"
+        private const val KEY_CIPHER = "AES/GCM/NoPadding"
+        private const val KEY_IV_BYTES = 12
         const val DEFAULT_REMOTE_DNS = "8.8.8.8"
         const val DEFAULT_REMOTE_DNS_FALLBACK = "1.1.1.1"
         const val DEFAULT_MTU = 1280
         /** Fallback only — [ensureProxyPortInitialized] assigns a random port on first launch. */
         const val DEFAULT_PROXY_PORT = 10880
+    }
+
+    val configKeySettings: Flow<Pair<Boolean, Boolean>> = dataStore.data.map { prefs ->
+        val hasKey = prefs[Keys.CONFIG_KEY] != null
+        hasKey to (hasKey && prefs[Keys.AUTO_DECRYPT_CONFIGS] == true)
+    }
+
+    suspend fun setConfigKey(hex: String) = withContext(Dispatchers.IO) {
+        val key = LockPasswordUtil.parseConfigKey(hex)
+        try {
+            dataStore.edit { prefs ->
+                val cipher = Cipher.getInstance(KEY_CIPHER)
+                cipher.init(Cipher.ENCRYPT_MODE, configWrappingKey(create = true))
+                val encrypted = cipher.iv + cipher.doFinal(key)
+                prefs[Keys.CONFIG_KEY] = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+                prefs[Keys.AUTO_DECRYPT_CONFIGS] = true
+            }
+        } finally {
+            key.fill(0)
+        }
+        Unit
+    }
+
+    suspend fun clearConfigKey() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.CONFIG_KEY)
+            prefs.remove(Keys.AUTO_DECRYPT_CONFIGS)
+        }
+    }
+
+    suspend fun setAutoDecryptConfigs(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.AUTO_DECRYPT_CONFIGS] = enabled && prefs[Keys.CONFIG_KEY] != null
+        }
+    }
+
+    suspend fun getConfigKey(forImport: Boolean = false): SecretKey? = withContext(Dispatchers.IO) {
+        val prefs = dataStore.data.first()
+        if (forImport && prefs[Keys.AUTO_DECRYPT_CONFIGS] != true) return@withContext null
+        val encoded = prefs[Keys.CONFIG_KEY] ?: return@withContext null
+        val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance(KEY_CIPHER)
+        val iv = GCMParameterSpec(128, bytes, 0, KEY_IV_BYTES)
+        cipher.init(Cipher.DECRYPT_MODE, configWrappingKey(create = false), iv)
+        val key = cipher.doFinal(bytes, KEY_IV_BYTES, bytes.size - KEY_IV_BYTES)
+        try {
+            SecretKeySpec(key, "AES")
+        } finally {
+            key.fill(0)
+        }
+    }
+
+    private fun configWrappingKey(create: Boolean): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(CONFIG_KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        check(create) { "Stored config key is unavailable" }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder(
+                CONFIG_KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            ).setKeySize(256)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build())
+        }.generateKey()
     }
 
     // --- Global DNS Resolver Override ---
@@ -765,25 +810,15 @@ class PreferencesDataStore @Inject constructor(
         dataStore.edit { it[Keys.DNS_POOL_FULL_VERIFICATION] = enabled }
     }
 
-    /**
-     * Parsed Global DNS override list. Empty when the override is disabled or
-     * the list is blank. Single source of truth for the parsing — call sites
-     * (Connect path, ping flow) should not duplicate this string-splitting
-     * logic. Format: comma- or newline-separated `host[:port]`, port defaults
-     * to 53.
-     */
     suspend fun parsedGlobalResolvers(): List<DnsResolver> = parsedGlobalResolversFlow.first()
 
-    /** Reactive variant of [parsedGlobalResolvers]; emits whenever the user toggles the override or edits the list. */
-    val parsedGlobalResolversFlow: Flow<List<DnsResolver>> =
-        combine(globalResolverEnabled, globalResolverList) { enabled, list ->
-            if (!enabled) emptyList()
-            else list.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
-                .map { entry ->
-                    val parts = entry.split(":")
-                    DnsResolver(host = parts[0], port = parts.getOrNull(1)?.toIntOrNull() ?: 53)
-                }
-        }
+    val parsedGlobalResolversFlow: Flow<List<DnsResolver>> = dataStore.data.map { prefs ->
+        if (prefs[Keys.GLOBAL_RESOLVER_ENABLED] != true) emptyList()
+        else GlobalResolvers.entries(prefs[Keys.GLOBAL_RESOLVER_LIST].orEmpty())
+            .mapNotNull(GlobalResolvers::parseEntry)
+            .distinct()
+            .take(GlobalResolvers.MAX_ENTRIES)
+    }
 
     /**
      * Returns the effective primary remote DNS server IP.
@@ -831,7 +866,7 @@ class PreferencesDataStore @Inject constructor(
     }
 
     val scannerTestUrl: Flow<String> = dataStore.data.map { prefs ->
-        prefs[Keys.SCANNER_TEST_URL] ?: "http://www.gstatic.com/generate_204"
+        prefs[Keys.SCANNER_TEST_URL].orEmpty().takeUnless { it == "http://www.gstatic.com/generate_204" }.orEmpty()
     }
 
     val scannerPrismTimeoutMs: Flow<String> = dataStore.data.map { prefs ->
@@ -981,8 +1016,7 @@ class PreferencesDataStore @Inject constructor(
 
     /**
      * Clears all user-configurable settings back to defaults.
-     * Preserves: active profile, last connected profile, first-launch flag,
-     * cumulative stats, and update checker state.
+     * Preserves active and last-connected profiles, first-launch flag, and proxy credentials.
      */
     suspend fun resetAllSettings() {
         dataStore.edit { prefs ->
@@ -990,11 +1024,6 @@ class PreferencesDataStore @Inject constructor(
             val activeProfile = prefs[Keys.ACTIVE_PROFILE_ID]
             val lastProfile = prefs[Keys.LAST_CONNECTED_PROFILE_ID]
             val firstLaunch = prefs[Keys.FIRST_LAUNCH_DONE]
-            val bytesSent = prefs[Keys.TOTAL_BYTES_SENT]
-            val bytesReceived = prefs[Keys.TOTAL_BYTES_RECEIVED]
-            val connectionTime = prefs[Keys.TOTAL_CONNECTION_TIME]
-            val skippedUpdate = prefs[Keys.SKIPPED_UPDATE_VERSION]
-            val lastUpdateCheck = prefs[Keys.LAST_UPDATE_CHECK_TIME]
             val proxyAuthEnabled = prefs[Keys.PROXY_AUTH_ENABLED]
             val proxyAuthUsername = prefs[Keys.PROXY_AUTH_USERNAME]
             val proxyAuthPassword = prefs[Keys.PROXY_AUTH_PASSWORD]
@@ -1005,34 +1034,12 @@ class PreferencesDataStore @Inject constructor(
             activeProfile?.let { prefs[Keys.ACTIVE_PROFILE_ID] = it }
             lastProfile?.let { prefs[Keys.LAST_CONNECTED_PROFILE_ID] = it }
             firstLaunch?.let { prefs[Keys.FIRST_LAUNCH_DONE] = it }
-            bytesSent?.let { prefs[Keys.TOTAL_BYTES_SENT] = it }
-            bytesReceived?.let { prefs[Keys.TOTAL_BYTES_RECEIVED] = it }
-            connectionTime?.let { prefs[Keys.TOTAL_CONNECTION_TIME] = it }
-            skippedUpdate?.let { prefs[Keys.SKIPPED_UPDATE_VERSION] = it }
-            lastUpdateCheck?.let { prefs[Keys.LAST_UPDATE_CHECK_TIME] = it }
             proxyAuthEnabled?.let { prefs[Keys.PROXY_AUTH_ENABLED] = it }
             proxyAuthUsername?.let { prefs[Keys.PROXY_AUTH_USERNAME] = it }
             proxyAuthPassword?.let { prefs[Keys.PROXY_AUTH_PASSWORD] = it }
         }
     }
 
-    // ── Update Checker ──────────────────────────────────────────────────
-
-    val skippedUpdateVersion: Flow<String> = dataStore.data.map { prefs ->
-        prefs[Keys.SKIPPED_UPDATE_VERSION] ?: ""
-    }
-
-    val lastUpdateCheckTime: Flow<Long> = dataStore.data.map { prefs ->
-        prefs[Keys.LAST_UPDATE_CHECK_TIME] ?: 0L
-    }
-
-    suspend fun setSkippedUpdateVersion(version: String) {
-        dataStore.edit { it[Keys.SKIPPED_UPDATE_VERSION] = version }
-    }
-
-    suspend fun setLastUpdateCheckTime(time: Long) {
-        dataStore.edit { it[Keys.LAST_UPDATE_CHECK_TIME] = time }
-    }
 }
 
 enum class DarkMode(val value: String) {

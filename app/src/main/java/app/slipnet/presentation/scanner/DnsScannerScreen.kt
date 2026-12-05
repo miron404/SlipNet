@@ -796,7 +796,7 @@ private fun ConfigurationSection(
                         value = testUrl,
                         onValueChange = onTestUrlChange,
                         label = { Text("Test URL (E2E)") },
-                        placeholder = { Text("http://www.gstatic.com/generate_204") },
+                        placeholder = { Text("http://your-server.example/check") },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.NetworkCheck,
@@ -1109,7 +1109,7 @@ private fun ConfigurationSection(
                         value = testUrl,
                         onValueChange = onTestUrlChange,
                         label = { Text("Test URL (E2E)") },
-                        placeholder = { Text("http://www.gstatic.com/generate_204") },
+                        placeholder = { Text("http://your-server.example/check") },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.NetworkCheck,

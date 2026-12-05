@@ -1,4 +1,4 @@
-name: v2.5.0 CLI Build
+name: CLI Build
 
 on:
   workflow_dispatch:
@@ -12,6 +12,9 @@ on:
         required: false
         type: boolean
         default: true
+
+permissions:
+  contents: read
 
 jobs:
   build-cli:
@@ -41,15 +44,13 @@ jobs:
             ext: .exe
 
     runs-on: ubuntu-latest
-    env:
-      HAS_KEY: ${{ secrets.CONFIG_ENCRYPTION_KEY != '' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
-          token: ${{ secrets.SUBMODULE_TOKEN }}
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -59,13 +60,6 @@ jobs:
       - name: Copy resolver list for embedding
         run: cp app/src/main/res/raw/resolvers.txt cli/resolvers.txt
 
-      - name: Generate obfuscated config key
-        if: env.HAS_KEY == 'true'
-        working-directory: cli
-        env:
-          CONFIG_ENCRYPTION_KEY: ${{ secrets.CONFIG_ENCRYPTION_KEY }}
-        run: go run ./cmd/keygen > key_generated.go
-
       - name: Build
         working-directory: cli
         env:
@@ -73,23 +67,12 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           GOARM: ${{ matrix.goarm }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          VERSION="${{ github.event.inputs.version || github.ref_name }}"
-          LDFLAGS="-s -w -X main.version=${VERSION}"
-          TAGS=""
-          if [ "$HAS_KEY" = "true" ]; then
-            TAGS="has_config_key"
-          fi
-          go build \
-            -tags "${TAGS}" -trimpath \
-            -ldflags="${LDFLAGS}" \
+          go telemetry off
+          [[ "$RELEASE_VERSION" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]
+          go build -trimpath -ldflags="-s -w -X main.version=$RELEASE_VERSION" \
             -o ../slipnet-${{ matrix.suffix }}${{ matrix.ext }} .
-
-      - name: Compress with UPX
-        if: matrix.goos != 'windows' && matrix.goos != 'darwin'
-        run: |
-          sudo apt-get install -y upx-ucl > /dev/null 2>&1
-          upx --best --lzma slipnet-${{ matrix.suffix }} || true
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

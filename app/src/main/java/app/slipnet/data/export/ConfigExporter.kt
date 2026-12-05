@@ -6,6 +6,7 @@ import app.slipnet.domain.model.SshAuthType
 import app.slipnet.domain.model.TunnelType
 import app.slipnet.util.BundleCrypto
 import app.slipnet.util.LockPasswordUtil
+import javax.crypto.SecretKey
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -63,30 +64,27 @@ class ConfigExporter @Inject constructor() {
     fun exportSingleProfileLocked(
         profile: ServerProfile,
         password: String,
-        expirationDate: Long = 0,
+        configKey: SecretKey,
         allowSharing: Boolean = false,
-        boundDeviceId: String = "",
         hideResolvers: Boolean = false
     ): String {
         val hash = LockPasswordUtil.hashPassword(password)
         val lockedProfile = profile.copy(
             isLocked = true,
             lockPasswordHash = hash,
-            expirationDate = expirationDate,
-            allowSharing = allowSharing,
-            boundDeviceId = boundDeviceId
+            allowSharing = allowSharing
         )
         val data = buildProfileData(lockedProfile, hideResolvers)
-        val encrypted = LockPasswordUtil.encryptConfig(data)
+        val encrypted = LockPasswordUtil.encryptConfig(data, configKey)
         val encoded = Base64.encodeToString(encrypted, Base64.NO_WRAP)
         return "$ENCRYPTED_SCHEME$encoded"
     }
 
-    fun reExportLockedProfile(profile: ServerProfile): String {
+    fun reExportLockedProfile(profile: ServerProfile, configKey: SecretKey): String {
         if (!profile.isLocked) throw IllegalStateException("Profile is not locked")
         if (!profile.allowSharing) throw IllegalStateException("Profile does not allow re-sharing")
         val data = buildProfileData(profile)
-        val encrypted = LockPasswordUtil.encryptConfig(data)
+        val encrypted = LockPasswordUtil.encryptConfig(data, configKey)
         val encoded = Base64.encodeToString(encrypted, Base64.NO_WRAP)
         return "$ENCRYPTED_SCHEME$encoded"
     }
@@ -106,16 +104,14 @@ class ConfigExporter @Inject constructor() {
      * password behavior).
      *
      * Each inner profile is marked locked when any of [profilePassword],
-     * [expirationDate], [allowSharing], [boundDeviceId], or [hideResolvers]
+     * [allowSharing] or [hideResolvers]
      * indicates per-profile enforcement is wanted.
      */
     fun exportAllProfilesEncrypted(
         profiles: List<ServerProfile>,
         bundlePassword: String,
         profilePassword: String = "",
-        expirationDate: Long = 0,
         allowSharing: Boolean = false,
-        boundDeviceId: String = "",
         hideResolvers: Boolean = false
     ): String {
         require(bundlePassword.isNotEmpty()) { "Bundle password must not be empty" }
@@ -123,9 +119,7 @@ class ConfigExporter @Inject constructor() {
         require(exportable.isNotEmpty()) { "No exportable profiles" }
         val lockForEnforcement =
             profilePassword.isNotEmpty() ||
-                expirationDate > 0 ||
                 allowSharing ||
-                boundDeviceId.isNotEmpty() ||
                 hideResolvers
         val prepared = if (lockForEnforcement) {
             val lockPassword = if (profilePassword.isNotEmpty()) profilePassword else bundlePassword
@@ -134,9 +128,7 @@ class ConfigExporter @Inject constructor() {
                 profile.copy(
                     isLocked = true,
                     lockPasswordHash = hash,
-                    expirationDate = expirationDate,
-                    allowSharing = allowSharing,
-                    boundDeviceId = boundDeviceId
+                    allowSharing = allowSharing
                 )
             }
         } else {
@@ -221,9 +213,9 @@ class ConfigExporter @Inject constructor() {
             Base64.encodeToString(profile.naivePassword.toByteArray(Charsets.UTF_8), Base64.NO_WRAP),
             if (profile.isLocked) "1" else "0",
             sanitize(profile.lockPasswordHash),
-            profile.expirationDate.toString(),
+            "0", // Legacy expiration field
             if (profile.allowSharing) "1" else "0",
-            sanitize(profile.boundDeviceId),
+            "", // Legacy device ID field
             if (hideResolvers) "1" else "0",
             hiddenResolvers,
             if (profile.noizdnsStealth) "1" else "0",

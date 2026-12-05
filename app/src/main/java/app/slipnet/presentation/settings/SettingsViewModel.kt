@@ -74,17 +74,10 @@ data class SettingsUiState(
     val remoteDnsMode: String = "default",
     val customRemoteDns: String = "",
     val customRemoteDnsFallback: String = "",
-    // Update checker
-    val updateCheckResult: UpdateCheckResult = UpdateCheckResult.IDLE
+    val hasConfigKey: Boolean = false,
+    val autoDecryptConfigs: Boolean = false,
+    val configKeyError: String? = null
 )
-
-enum class UpdateCheckResult {
-    IDLE,
-    CHECKING,
-    UP_TO_DATE,
-    UPDATE_AVAILABLE,
-    ERROR
-}
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
@@ -269,9 +262,10 @@ class SettingsViewModel @Inject constructor(
                     dnsPoolText = pool.second,
                     dnsPoolFullVerification = pool.third
                 )
+            }.combine(preferencesDataStore.configKeySettings) { state, (hasKey, autoDecrypt) ->
+                state.copy(hasConfigKey = hasKey, autoDecryptConfigs = autoDecrypt)
             }.collect { newState ->
-                // Preserve update check state across DataStore re-emissions
-                _uiState.value = newState.copy(updateCheckResult = _uiState.value.updateCheckResult)
+                _uiState.value = newState.copy(configKeyError = _uiState.value.configKeyError)
             }
         }
     }
@@ -564,26 +558,28 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    // ── Update Checker ──────────────────────────────────────────────────
+    fun saveConfigKey(hex: String) = editConfigKey { preferencesDataStore.setConfigKey(hex) }
 
-    var availableUpdate: app.slipnet.util.AppUpdate? = null
-        private set
+    fun clearConfigKey() = editConfigKey { preferencesDataStore.clearConfigKey() }
 
-    fun checkForUpdate() {
-        _uiState.value = _uiState.value.copy(updateCheckResult = UpdateCheckResult.CHECKING)
-        viewModelScope.launch {
-            val current = app.slipnet.BuildConfig.VERSION_NAME
-            val update = app.slipnet.util.UpdateChecker.check(current)
-            availableUpdate = update
-            preferencesDataStore.setLastUpdateCheckTime(System.currentTimeMillis())
-            _uiState.value = _uiState.value.copy(
-                updateCheckResult = if (update != null) UpdateCheckResult.UPDATE_AVAILABLE
-                else UpdateCheckResult.UP_TO_DATE
-            )
-        }
+    fun setAutoDecryptConfigs(enabled: Boolean) = editConfigKey {
+        preferencesDataStore.setAutoDecryptConfigs(enabled)
     }
 
-    fun clearUpdateCheck() {
-        _uiState.value = _uiState.value.copy(updateCheckResult = UpdateCheckResult.IDLE)
+    private fun clearConfigKeyError() {
+        _uiState.value = _uiState.value.copy(configKeyError = null)
+    }
+
+    private fun editConfigKey(action: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                action()
+                clearConfigKeyError()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.value = _uiState.value.copy(configKeyError = "Could not save config key settings")
+            }
+        }
     }
 }

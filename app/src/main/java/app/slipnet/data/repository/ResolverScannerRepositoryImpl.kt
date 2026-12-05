@@ -1001,15 +1001,16 @@ class ResolverScannerRepositoryImpl @Inject constructor(
         fullVerification: Boolean,
         onPhaseUpdate: (String) -> Unit
     ): E2eTestResult = withContext(Dispatchers.IO) {
+        val verify = fullVerification && (testUrl.isNotBlank() || profile.tunnelType.value.endsWith("_ssh"))
         when (profile.tunnelType) {
             TunnelType.SLIPSTREAM, TunnelType.SLIPSTREAM_SSH ->
-                testResolverSlipstream(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, fullVerification)
+                testResolverSlipstream(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, verify)
             TunnelType.DNSTT, TunnelType.DNSTT_SSH ->
-                testResolverDnstt(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, fullVerification = fullVerification)
+                testResolverDnstt(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, fullVerification = verify)
             TunnelType.NOIZDNS, TunnelType.NOIZDNS_SSH ->
-                testResolverDnstt(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, noizMode = true, fullVerification = fullVerification)
+                testResolverDnstt(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, noizMode = true, fullVerification = verify)
             TunnelType.VAYDNS, TunnelType.VAYDNS_SSH ->
-                testResolverVaydns(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, fullVerification = fullVerification)
+                testResolverVaydns(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, fullVerification = verify)
             else ->
                 E2eTestResult(errorMessage = "Unsupported tunnel type: ${profile.tunnelType.displayName}")
         }
@@ -1040,16 +1041,17 @@ class ResolverScannerRepositoryImpl @Inject constructor(
         fullVerification: Boolean,
         onPhaseUpdate: (String) -> Unit
     ): E2eTestResult = withContext(Dispatchers.IO) {
+        val verify = fullVerification && (testUrl.isNotBlank() || profile.tunnelType.value.endsWith("_ssh"))
         when (profile.tunnelType) {
             TunnelType.SLIPSTREAM, TunnelType.SLIPSTREAM_SSH ->
                 // Slipstream native lib is singleton — fall back to shared bridge
-                testResolverSlipstream(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, fullVerification)
+                testResolverSlipstream(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, verify)
             TunnelType.DNSTT, TunnelType.DNSTT_SSH ->
-                testResolverDnsttIsolated(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, fullVerification = fullVerification)
+                testResolverDnsttIsolated(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, fullVerification = verify)
             TunnelType.NOIZDNS, TunnelType.NOIZDNS_SSH ->
-                testResolverDnsttIsolated(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, noizMode = true, fullVerification = fullVerification)
+                testResolverDnsttIsolated(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, noizMode = true, fullVerification = verify)
             TunnelType.VAYDNS, TunnelType.VAYDNS_SSH ->
-                testResolverVaydnsIsolated(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, fullVerification = fullVerification)
+                testResolverVaydnsIsolated(resolverHost, resolverPort, profile, testUrl, timeoutMs, onPhaseUpdate, fullVerification = verify)
             else ->
                 E2eTestResult(errorMessage = "Unsupported tunnel type: ${profile.tunnelType.displayName}")
         }
@@ -1064,10 +1066,11 @@ class ResolverScannerRepositoryImpl @Inject constructor(
      *  Resolves domain names to IPs since Go on Android cannot resolve hostnames. */
     private fun formatDnsServer(host: String, port: Int, transport: DnsTransport): String? {
         val resolvedHost = VpnRepositoryImpl.resolveHost(host)
+        val address = app.slipnet.domain.model.DnsResolver(resolvedHost, port).address
         return when (transport) {
-            DnsTransport.UDP -> "$resolvedHost:$port"
-            DnsTransport.TCP -> "tcp://$resolvedHost:$port"
-            DnsTransport.DOT -> "tls://$resolvedHost:$port"
+            DnsTransport.UDP -> "$address"
+            DnsTransport.TCP -> "tcp://$address"
+            DnsTransport.DOT -> "tls://$address"
             DnsTransport.DOH -> null
         }
     }
