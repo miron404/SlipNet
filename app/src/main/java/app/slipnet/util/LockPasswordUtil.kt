@@ -25,6 +25,36 @@ object LockPasswordUtil {
     private fun aesKey(): SecretKeySpec =
         SecretKeySpec(ConfigKeyStore.key() ?: nativeGetConfigKey(), "AES")
 
+    /** Where the effective `slipnet-enc://` key comes from. */
+    enum class KeySource {
+        /** Key entered in Settings. */
+        SETTINGS,
+
+        /** Key compiled into the app via CONFIG_ENCRYPTION_KEY. */
+        BUILT_IN,
+
+        /**
+         * Nothing usable: the app was built without a key (the native side
+         * falls back to 32 zero bytes) and the user has not set one.
+         */
+        MISSING
+    }
+
+    fun currentKeySource(): KeySource = when {
+        ConfigKeyStore.hasUserKey() -> KeySource.SETTINGS
+        isBuiltInKeyPlaceholder() -> KeySource.MISSING
+        else -> KeySource.BUILT_IN
+    }
+
+    private fun isBuiltInKeyPlaceholder(): Boolean = try {
+        nativeGetConfigKey().all { it == 0.toByte() }
+    } catch (e: Throwable) {
+        true
+    }
+
+    /** True when the effective key is the all-zero placeholder. */
+    fun isUsingPlaceholderKey(): Boolean = currentKeySource() == KeySource.MISSING
+
     fun hashPassword(password: String): String {
         val salt = ByteArray(16)
         SecureRandom().nextBytes(salt)

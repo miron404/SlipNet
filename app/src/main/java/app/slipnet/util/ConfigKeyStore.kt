@@ -1,5 +1,6 @@
 package app.slipnet.util
 
+import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
@@ -52,6 +53,21 @@ object ConfigKeyStore {
     /** Strips separators people tend to paste along with keys (spaces, `:`, `-`). */
     fun normalize(hex: String?): String =
         hex?.filterNot { it.isWhitespace() || it == ':' || it == '-' }?.lowercase() ?: ""
+
+    /**
+     * Short, non-reversible fingerprint of a key, so two devices can be checked
+     * for the same key without revealing it. Null when [hex] is not a valid key.
+     */
+    fun fingerprintOf(hex: String?): String? {
+        val bytes = parseHex(normalize(hex)) ?: return null
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.take(4).joinToString("") { "%02x".format(it) }
+    }
+
+    /** Fingerprint of the active user key, or null when the built-in key is used. */
+    fun userKeyFingerprint(): String? = keyBytes?.let { bytes ->
+        MessageDigest.getInstance("SHA-256").digest(bytes).take(4).joinToString("") { "%02x".format(it) }
+    }
 
     /** Generates a fresh random 32-byte key in hex form. */
     fun randomKeyHex(): String {

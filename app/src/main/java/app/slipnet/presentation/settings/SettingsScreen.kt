@@ -101,6 +101,7 @@ import app.slipnet.data.local.datastore.SplitTunnelingMode
 import app.slipnet.data.local.datastore.SshCipher
 import app.slipnet.tunnel.GeoBypassCountry
 import app.slipnet.util.ConfigKeyStore
+import app.slipnet.util.LockPasswordUtil
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
@@ -148,6 +149,7 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val configKeyError by viewModel.configKeyError.collectAsState()
+    val configKeySource by viewModel.configKeySource.collectAsState()
     val scrollState = rememberScrollState()
 
     var showDarkModeDialog by remember { mutableStateOf(false) }
@@ -802,6 +804,7 @@ fun SettingsScreen(
             ) {
                 ConfigKeySettingItem(
                     currentKey = uiState.configKey,
+                    keySource = configKeySource,
                     error = configKeyError,
                     onSave = { viewModel.setConfigKey(it) },
                     onClearError = { viewModel.clearConfigKeyError() }
@@ -2368,6 +2371,7 @@ private fun AddressSettingItem(
 @Composable
 private fun ConfigKeySettingItem(
     currentKey: String,
+    keySource: LockPasswordUtil.KeySource?,
     error: String?,
     onSave: (String) -> Unit,
     onClearError: () -> Unit
@@ -2380,11 +2384,17 @@ private fun ConfigKeySettingItem(
     val isValid = ConfigKeyStore.isValid(normalizedInput)
     val isDirty = normalizedInput != ConfigKeyStore.normalize(currentKey)
 
+    val builtInKeyMissing = keySource == LockPasswordUtil.KeySource.MISSING
+    val usingBuiltIn = currentKey.isEmpty() && keySource == LockPasswordUtil.KeySource.BUILT_IN
+    val fingerprint = ConfigKeyStore.fingerprintOf(currentKey)
+
     val supporting = when {
         error != null -> error
         !isValid -> "Key must be exactly ${ConfigKeyStore.KEY_HEX_LENGTH} hex characters (32 bytes)"
-        normalizedInput.isEmpty() -> "Not set - slipnet-enc:// configs use the key compiled into this build"
-        else -> "Configs encrypted with a different key cannot be decrypted"
+        normalizedInput.isNotEmpty() -> "Used for both encrypting and decrypting slipnet-enc:// configs on this device"
+        builtInKeyMissing -> "No key is embedded in this build (it was compiled without CONFIG_ENCRYPTION_KEY)"
+        usingBuiltIn -> "Not set - using the key compiled into this build"
+        else -> "Not set"
     }
 
     Column(
@@ -2436,6 +2446,33 @@ private fun ConfigKeySettingItem(
                 .fillMaxWidth()
                 .padding(start = 40.dp)
         )
+        if (fingerprint != null) {
+            Text(
+                text = "Active key fingerprint: $fingerprint",
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 40.dp, top = 2.dp)
+            )
+        }
+        if (builtInKeyMissing && normalizedInput.isEmpty()) {
+            Text(
+                text = "SlipNet-enc:// configs cannot be decrypted until you enter the key they were " +
+                    "encrypted with. Configs exported by this build (keyless) are decryptable only " +
+                    "while this field stays empty.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = 40.dp, top = 4.dp)
+            )
+        }
+        if (normalizedInput.isNotEmpty() && normalizedInput != ConfigKeyStore.normalize(currentKey)) {
+            Text(
+                text = "Not saved yet",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = 40.dp, top = 4.dp)
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

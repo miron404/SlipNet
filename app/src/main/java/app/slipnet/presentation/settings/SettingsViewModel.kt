@@ -10,7 +10,9 @@ import app.slipnet.data.local.datastore.SplitTunnelingMode
 import app.slipnet.data.local.datastore.SshCipher
 import app.slipnet.tunnel.GeoBypassCountry
 import app.slipnet.util.ConfigKeyStore
+import app.slipnet.util.LockPasswordUtil
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -102,8 +104,15 @@ class SettingsViewModel @Inject constructor(
     private val _configKeyError = MutableStateFlow<String?>(null)
     val configKeyError: StateFlow<String?> = _configKeyError.asStateFlow()
 
+    // null while still resolving (reads the native library, so off the main thread)
+    private val _configKeySource = MutableStateFlow<LockPasswordUtil.KeySource?>(null)
+    val configKeySource: StateFlow<LockPasswordUtil.KeySource?> = _configKeySource.asStateFlow()
+
     init {
         loadSettings()
+        viewModelScope.launch(Dispatchers.IO) {
+            _configKeySource.value = LockPasswordUtil.currentKeySource()
+        }
     }
 
     private fun loadSettings() {
@@ -317,6 +326,9 @@ class SettingsViewModel @Inject constructor(
         }
         _configKeyError.value = null
         _uiState.value = _uiState.value.copy(configKey = normalized)
+        viewModelScope.launch(Dispatchers.IO) {
+            _configKeySource.value = LockPasswordUtil.currentKeySource()
+        }
         viewModelScope.launch {
             preferencesDataStore.setConfigEncryptionKey(normalized)
         }

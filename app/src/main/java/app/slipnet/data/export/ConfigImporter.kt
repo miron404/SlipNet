@@ -94,6 +94,19 @@ sealed class ImportResult {
 @Singleton
 class ConfigImporter @Inject constructor() {
 
+    /**
+     * Explains, in user terms, why a `slipnet-enc://` payload could not be
+     * decrypted: the AES key in Settings has to match the one that encrypted it.
+     */
+    private fun decryptFailureHint(): String = when (LockPasswordUtil.currentKeySource()) {
+        LockPasswordUtil.KeySource.MISSING ->
+            "this build has no encryption key and none is set - enter the key in Settings > Config Encryption Key"
+        LockPasswordUtil.KeySource.BUILT_IN ->
+            "the key built into this app does not match the one used to encrypt it - set the matching key in Settings > Config Encryption Key"
+        LockPasswordUtil.KeySource.SETTINGS ->
+            "the key set in Settings does not match the one used to encrypt it"
+    }
+
     companion object {
         private const val SCHEME = "slipnet://"
         private const val ENCRYPTED_SCHEME = "slipnet-enc://"
@@ -203,7 +216,7 @@ class ConfigImporter @Inject constructor() {
                 val decoded = try {
                     LockPasswordUtil.decryptConfig(encryptedBytes)
                 } catch (e: Exception) {
-                    warnings.add("Line ${index + 1}: Failed to decrypt, skipping")
+                    warnings.add("Line ${index + 1}: Failed to decrypt slipnet-enc:// - ${decryptFailureHint()}")
                     continue
                 }
 
